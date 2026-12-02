@@ -358,17 +358,25 @@ are excluded from the FreeHub polling list and rejected in
 The Neonize source is safe by default: `config/project.json` disables it
 and the default `ENABLED_WORKERS` does not include it, so no client is
 constructed and no WhatsApp session is opened. To enable it, add
-`neonize` to `ENABLED_WORKERS` and set `NEONIZE_GROUP_IDS` to the
-comma-separated group JIDs -- the worker logs every joined group after the
-first login -- or set `NEONIZE_ALL_GROUPS=true` to ingest every joined
-group. The first login prints a scannable QR code in the container logs
-(WhatsApp -> Linked devices -> Link a device).
+`neonize` to `ENABLED_WORKERS` and set `NEONIZE_GROUP_IDS` /
+`NEONIZE_CHANNEL_IDS` to the comma-separated JIDs -- the worker logs every
+joined group and subscribed Channel after the first login -- or set
+`NEONIZE_ALL_GROUPS=true` / `NEONIZE_ALL_CHANNELS=true` to ingest every
+joined group / subscribed Channel. The first login prints a scannable QR
+code in the container logs (WhatsApp -> Linked devices -> Link a device).
+
+WhatsApp Channels (newsletters) are the `@newsletter` counterpart of
+groups. They are not returned by `get_joined_groups`; the worker lists them
+separately through `get_subscribed_newletters`. Channel posts are
+plaintext and arrive through the same live message handler, so they avoid
+the group sender-key decryption path entirely. Group JIDs end in `@g.us`;
+Channel JIDs end in `@newsletter`.
 
 `NEONIZE_SESSION_PATH` defaults to `sessions/neonize.db`; that file (and
 therefore the mounted `sessions/` directory) must persist across container
-restarts, otherwise every restart requires another QR scan. Group IDs are
+restarts, otherwise every restart requires another QR scan. JIDs are
 deliberately not baked into the baseline configuration because WhatsApp
-group JIDs are only known after login. The dedicated worker is selected
+identifiers are only known after login. The dedicated worker is selected
 through `ENABLED_WORKERS`, like the live Telegram worker;
 `JOB_SOURCE_NEONIZE_ENABLED` only affects configuration-based source views
 and does not start the worker.

@@ -56,13 +56,17 @@ Shared infrastructure: Postgres (persistence) · Redis (stream hand-off) · Tail
 
 -   **Telegram channel ingestion** through a Telethon user account
     (oldest→newest watermark semantics with a contiguous-head barrier).
--   **WhatsApp group ingestion** through a dedicated live Neonize worker
-    (QR login, joined-group discovery, bounded reconnect backoff, and
-    per-worker liveness). It is disabled in the baseline; enable it by
+-   **WhatsApp group and channel ingestion** through a dedicated live Neonize worker
+    (QR login, joined-group/channel discovery, bounded reconnect backoff,
+    and per-worker liveness). It is disabled in the baseline; enable it by
     adding `neonize` to `ENABLED_WORKERS` and setting
-    `NEONIZE_GROUP_IDS` (or `NEONIZE_ALL_GROUPS=true`). Each job's stable
-    WhatsApp chat/group JID is its internal `identity_source`; downstream
-    routing uses the shared `whatsapp_telegram_channels` source ID.
+    `NEONIZE_GROUP_IDS` / `NEONIZE_CHANNEL_IDS` (or
+    `NEONIZE_ALL_GROUPS=true` / `NEONIZE_ALL_CHANNELS=true`). WhatsApp
+    Channels (newsletters, `@newsletter` JIDs) are plaintext and arrive
+    through the same live handler, avoiding the group sender-key path.
+    Each job's stable WhatsApp chat/channel JID is its internal
+    `identity_source`; downstream routing uses the shared
+    `whatsapp_telegram_channels` source ID.
 -   **FreeHub polling** through the FreeHub source adapter (Kafiil,
     Freelancer, Mostaql, Nafezly).
 -   **LinkedIn / Wuzzuf ingestion** from an in-container scraper that

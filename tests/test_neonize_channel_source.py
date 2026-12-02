@@ -17,6 +17,8 @@ from app.infra.runtime_config import BASE_DIR
 
 GROUP = "120363000000000000@g.us"
 OTHER_GROUP = "120363111111111111@g.us"
+CHANNEL = "120363999999999999@newsletter"
+OTHER_CHANNEL = "120363888888888888@newsletter"
 
 
 def test_neonize_job_source_is_disabled_and_has_no_channel_configuration():
@@ -156,6 +158,40 @@ def test_all_groups_mode_accepts_joined_groups_but_not_direct_chats():
     assert source.parse_event(_event(chat=GROUP)) is not None
     assert source.parse_event(_event(chat=OTHER_GROUP)) is not None
     assert source.parse_event(_event(chat="1234567890@s.whatsapp.net")) is None
+    assert source.parse_event(_event(chat=CHANNEL)) is None
+
+
+def test_parse_event_uses_channel_jid_as_identity_source():
+    source = NeonizeChannelJobSource(parser=_Parser(), newsletters=(CHANNEL,))
+    job = source.parse_event(_event(chat=CHANNEL))
+
+    assert job["job_id"] == "message-7"
+    assert job["identity_source"] == CHANNEL
+    assert job["source"] == CHANNELS_SOURCE_ID
+    assert job["title"] == f"Job from {CHANNEL}"
+
+
+def test_channels_and_groups_are_selected_independently():
+    source = NeonizeChannelJobSource(
+        parser=_Parser(),
+        channels=(GROUP,),
+        newsletters=(CHANNEL,),
+    )
+
+    assert source.parse_event(_event(chat=GROUP)) is not None
+    assert source.parse_event(_event(chat=CHANNEL)) is not None
+    assert source.parse_event(_event(chat=OTHER_CHANNEL)) is None
+    assert source.parse_event(_event(chat=OTHER_GROUP)) is None
+    assert source.identity_source == "neonize"
+
+
+def test_all_channels_mode_accepts_subscribed_channels_but_not_groups():
+    source = NeonizeChannelJobSource(parser=_Parser(), all_newsletters=True)
+
+    assert source.parse_event(_event(chat=CHANNEL)) is not None
+    assert source.parse_event(_event(chat=OTHER_CHANNEL)) is not None
+    assert source.parse_event(_event(chat=GROUP)) is None
+    assert source.parse_event(_event(chat="1234567890@s.whatsapp.net")) is None
 
 
 def test_handle_event_processes_the_job_with_its_whatsapp_identity():
@@ -248,6 +284,43 @@ def test_discover_groups_logs_joined_groups_and_caches_titles(capsys):
     assert job["title"] == "Job from Freelance Jobs"
 
 
+def test_discover_channels_logs_subscribed_channels_and_caches_titles(capsys):
+    class _Client:
+        async def get_subscribed_newletters(self):
+            return [
+                _Obj(
+                    ID=CHANNEL,
+                    ThreadMeta=_Obj(Name=_Obj(Text="Data & AI Hub")),
+                ),
+                _Obj(
+                    ID=OTHER_CHANNEL,
+                    ThreadMeta=_Obj(Name=_Obj(Text="Other Channel")),
+                ),
+            ]
+
+    source = NeonizeChannelJobSource(parser=_Parser(), newsletters=(CHANNEL,))
+    discovered = asyncio.run(source.discover_channels(_Client()))
+
+    assert discovered == (
+        (CHANNEL, "Data & AI Hub"),
+        (OTHER_CHANNEL, "Other Channel"),
+    )
+    output = capsys.readouterr().out
+    assert f"* {CHANNEL} | Data & AI Hub" in output
+    assert f"  {OTHER_CHANNEL} | Other Channel" in output
+
+    job = source.parse_event(_event(chat=CHANNEL))
+    assert job["title"] == "Job from Data & AI Hub"
+
+
+def test_neonize_channel_config_getters_are_environment_driven(monkeypatch):
+    monkeypatch.setenv("NEONIZE_CHANNEL_IDS", f" {CHANNEL}, {OTHER_CHANNEL} ,,")
+    monkeypatch.setenv("NEONIZE_ALL_CHANNELS", "on")
+
+    assert config_module.get_neonize_channel_ids() == (CHANNEL, OTHER_CHANNEL)
+    assert config_module.get_neonize_all_channels() is True
+
+
 def test_neonize_config_getters_are_environment_driven(monkeypatch):
     monkeypatch.setenv("NEONIZE_GROUP_IDS", f" {GROUP}, {OTHER_GROUP} ,,")
     monkeypatch.setenv("NEONIZE_ALL_GROUPS", "YES")
@@ -265,10 +338,14 @@ def test_neonize_session_path_defaults_under_sessions_and_preserves_absolute(
 ):
     monkeypatch.delenv("NEONIZE_GROUP_IDS", raising=False)
     monkeypatch.delenv("NEONIZE_ALL_GROUPS", raising=False)
+    monkeypatch.delenv("NEONIZE_CHANNEL_IDS", raising=False)
+    monkeypatch.delenv("NEONIZE_ALL_CHANNELS", raising=False)
     monkeypatch.delenv("NEONIZE_SESSION_PATH", raising=False)
 
     assert config_module.get_neonize_group_ids() == ()
     assert config_module.get_neonize_all_groups() is False
+    assert config_module.get_neonize_channel_ids() == ()
+    assert config_module.get_neonize_all_channels() is False
     assert config_module.get_neonize_session_path() == str(
         BASE_DIR / "sessions" / "neonize.db"
     )

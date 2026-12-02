@@ -1,9 +1,13 @@
-"""Live WhatsApp channel ingestion backed by Neonize.
+"""Live WhatsApp ingestion backed by Neonize.
 
 This is the WhatsApp counterpart of :mod:`app.adapters.sources.telegram`:
 a real SDK-backed source plus a dedicated long-running worker. The worker
 owns the login/QR lifecycle, message event subscription, reconnect/backoff,
-liveness reporting, group discovery, and shutdown. Parsed jobs still cross
+liveness reporting, group/channel discovery, and shutdown.
+
+Both WhatsApp groups and Channels (Newsletters) arrive through the same
+``MessageEv``: group chats use a ``@g.us`` JID while Channels use a
+``@newsletter`` JID and are delivered as plaintext. Parsed jobs still cross
 the same source boundary as every other adapter:
 
 * the stable WhatsApp chat/group JID is the internal ``identity_source``
@@ -128,6 +132,8 @@ class NeonizeChannelJobSource(JobSource):
         *,
         groups=None,
         all_groups=False,
+        newsletters=None,
+        all_newsletters=False,
         session_path=None,
         client=None,
         process_job=None,
@@ -144,7 +150,18 @@ class NeonizeChannelJobSource(JobSource):
             )
         )
         self._group_id_set = {group.lower() for group in self.group_ids}
+        self.newsletter_ids = tuple(
+            dict.fromkeys(
+                str(channel).strip()
+                for channel in (newsletters or ())
+                if str(channel).strip()
+            )
+        )
+        self._newsletter_id_set = {
+            channel.lower() for channel in self.newsletter_ids
+        }
         self.all_groups = bool(all_groups)
+        self.all_newsletters = bool(all_newsletters)
         self.session_path = str(session_path or DEFAULT_SESSION_PATH)
         self.client = client
         self.process_job = process_job
@@ -152,18 +169,23 @@ class NeonizeChannelJobSource(JobSource):
             liveness_beat_interval_seconds
             or DEFAULT_LIVENESS_BEAT_SECONDS
         )
-        self._group_titles = {}
+        self._chat_titles = {}
 
     @property
     def identity_source(self):
-        if len(self.group_ids) == 1:
-            return self.group_ids[0]
+        selected = (*self.group_ids, *self.newsletter_ids)
+        if len(selected) == 1:
+            return selected[0]
         return self.id
 
     def _accepts_chat(self, chat_id):
         normalized = str(chat_id or "").strip().lower()
         if not normalized:
             return False
+        if normalized.endswith("@newsletter"):
+            if self.all_newsletters:
+                return True
+            return normalized in self._newsletter_id_set
         if self.all_groups:
             return normalized.endswith("@g.us")
         return normalized in self._group_id_set
@@ -212,7 +234,7 @@ class NeonizeChannelJobSource(JobSource):
         if not text.strip():
             return None
 
-        channel_title = self._group_titles.get(chat_id, chat_id)
+        channel_title = self._chat_titles.get(chat_id, chat_id)
         if self.parser is None:
             raise RuntimeError(
                 "NeonizeChannelJobSource requires an injected parser to "
@@ -290,7 +312,7 @@ class NeonizeChannelJobSource(JobSource):
             name_obj = _value(group, "GroupName")
             title = str(_value(name_obj, "Name", "") or "").strip() or jid
             discovered.append((jid, title))
-            self._group_titles[jid] = title
+            self._chat_titles[jid] = title
 
         print(
             f"[NEONIZE] Joined groups ({len(discovered)}):",
@@ -316,6 +338,60 @@ class NeonizeChannelJobSource(JobSource):
                 print(
                     "[NEONIZE] Configured group(s) not found in joined "
                     f"groups: {', '.join(missing)}",
+                    flush=True,
+                )
+        return tuple(discovered)
+
+    async def discover_channels(self, client):
+        """Enumerate subscribed WhatsApp Channels (newsletters) and cache
+        their titles.
+
+        Channels are the ``@newsletter`` counterpart of groups: Neonize
+        delivers their posts through the same ``MessageEv`` but they are
+        not returned by ``get_joined_groups``. Like group discovery, this
+        is the operator-facing surface for learning the JIDs to put in
+        ``NEONIZE_CHANNEL_IDS`` and never raises into the connection loop.
+        """
+        newsletters = await call_with_timeout(
+            client.get_subscribed_newletters(),
+            label="Neonize get_subscribed_newletters",
+        )
+
+        discovered = []
+        for newsletter in newsletters:
+            jid = _jid_to_string(_value(newsletter, "ID"))
+            if not jid:
+                continue
+            thread_meta = _value(newsletter, "ThreadMeta")
+            name_obj = _value(thread_meta, "Name")
+            title = str(_value(name_obj, "Text", "") or "").strip() or jid
+            discovered.append((jid, title))
+            self._chat_titles[jid] = title
+
+        print(
+            f"[NEONIZE] Subscribed channels ({len(discovered)}):",
+            flush=True,
+        )
+        for jid, title in discovered:
+            marker = "*" if self._accepts_chat(jid) else " "
+            print(f"[NEONIZE] {marker} {jid} | {title}", flush=True)
+
+        if self.all_newsletters:
+            print(
+                "[NEONIZE] NEONIZE_ALL_CHANNELS is enabled; processing "
+                "messages from every subscribed channel.",
+                flush=True,
+            )
+        else:
+            subscribed = {jid.lower() for jid, _ in discovered}
+            missing = [
+                channel for channel in self.newsletter_ids
+                if channel.lower() not in subscribed
+            ]
+            if missing:
+                print(
+                    "[NEONIZE] Configured channel(s) not found in subscribed "
+                    f"channels: {', '.join(missing)}",
                     flush=True,
                 )
         return tuple(discovered)
@@ -433,16 +509,20 @@ class NeonizeChannelWorker:
     async def _on_connected(self, client, _event):
         liveness.beat("neonize", STATE_ALIVE)
         print("[NEONIZE] Connected to WhatsApp.", flush=True)
-        try:
-            await self.source.discover_groups(client)
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            print(
-                f"[NEONIZE] Group discovery failed (will retry next "
-                f"connection): {exc}",
-                flush=True,
-            )
+        for label, discovery in (
+            ("Group", self.source.discover_groups),
+            ("Channel", self.source.discover_channels),
+        ):
+            try:
+                await discovery(client)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                print(
+                    f"[NEONIZE] {label} discovery failed (will retry next "
+                    f"connection): {exc}",
+                    flush=True,
+                )
 
     async def _on_message(self, _client, event):
         liveness.beat("neonize", STATE_ALIVE)

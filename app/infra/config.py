@@ -45,6 +45,27 @@ def get_neonize_all_groups():
     return os.getenv("NEONIZE_ALL_GROUPS", "").strip().lower() in {
         "1", "true", "yes", "on",
     }
+def get_neonize_channel_ids():
+    """WhatsApp Channels (newsletters) the live Neonize worker should ingest.
+
+    Channel JIDs are discovered after the first QR login (the worker logs
+    every subscribed channel at connect time), then configured here as a
+    comma-separated list of ``<id>@newsletter`` JIDs. An empty list is
+    valid only together with ``NEONIZE_ALL_CHANNELS=true``; the
+    composition root rejects the ambiguous "enabled but nothing selected"
+    case.
+    """
+    return tuple(
+        value.strip()
+        for value in os.getenv("NEONIZE_CHANNEL_IDS", "").split(",")
+        if value.strip()
+    )
+def get_neonize_all_channels():
+    """Process messages from every subscribed WhatsApp Channel, not just
+    the configured JIDs (intended for discovery/first-run deployments)."""
+    return os.getenv("NEONIZE_ALL_CHANNELS", "").strip().lower() in {
+        "1", "true", "yes", "on",
+    }
 def get_neonize_session_path():
     """SQLite session database used by Neonize (persisted under sessions/)."""
     value = os.getenv("NEONIZE_SESSION_PATH", "").strip()

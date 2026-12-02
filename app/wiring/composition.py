@@ -43,7 +43,9 @@ from app.infra.config import (
     get_api_hash,
     get_phone_number,
     get_freehub_user_id,
+    get_neonize_all_channels,
     get_neonize_all_groups,
+    get_neonize_channel_ids,
     get_neonize_group_ids,
     get_neonize_session_path,
     SESSION_NAME,
@@ -199,6 +201,10 @@ def compose():
             channels=overrides.pop("channels", None) or get_neonize_group_ids(),
             groups=overrides.pop("groups", None),
             all_groups=overrides.pop("all_groups", get_neonize_all_groups()),
+            newsletters=overrides.pop("newsletters", None) or get_neonize_channel_ids(),
+            all_newsletters=overrides.pop(
+                "all_newsletters", get_neonize_all_channels()
+            ),
             session_path=overrides.pop(
                 "session_path", None
             ) or get_neonize_session_path(),
@@ -254,22 +260,31 @@ def compose():
             liveness_beat_interval_seconds=RUNTIME.heartbeat_interval_seconds,
         )
 
-    # Canonical live WhatsApp source (drives the 'neonize' worker). The
-    # group JIDs are operator-supplied because WhatsApp group identifiers
-    # are only known after the first QR login; the worker logs every joined
-    # group at connect time so they can be copied into NEONIZE_GROUP_IDS.
-    # Refuse an enabled-but-unconfigured worker instead of silently
-    # connecting and ingesting nothing.
+    # Canonical live WhatsApp source (drives the 'neonize' worker). Group
+    # and Channel (newsletter) JIDs are operator-supplied because WhatsApp
+    # identifiers are only known after the first QR login; the worker logs
+    # every joined group and subscribed channel at connect time so they can
+    # be copied into NEONIZE_GROUP_IDS / NEONIZE_CHANNEL_IDS. Refuse an
+    # enabled-but-unconfigured worker instead of silently connecting and
+    # ingesting nothing.
     neonize_source = None
     if "neonize" in RUNTIME.enabled_workers:
         neonize_groups = get_neonize_group_ids()
         neonize_all_groups = get_neonize_all_groups()
-        if not neonize_groups and not neonize_all_groups:
+        neonize_channels = get_neonize_channel_ids()
+        neonize_all_channels = get_neonize_all_channels()
+        if not (
+            neonize_groups
+            or neonize_all_groups
+            or neonize_channels
+            or neonize_all_channels
+        ):
             raise RuntimeError(
-                "The 'neonize' worker is enabled but NEONIZE_GROUP_IDS is "
-                "empty. Set NEONIZE_GROUP_IDS to the comma-separated group "
-                "JIDs logged by the first login, or set "
-                "NEONIZE_ALL_GROUPS=true to ingest every joined group."
+                "The 'neonize' worker is enabled but no WhatsApp chats are "
+                "selected. Set NEONIZE_GROUP_IDS / NEONIZE_CHANNEL_IDS to "
+                "the comma-separated JIDs logged by the first login, or set "
+                "NEONIZE_ALL_GROUPS=true / NEONIZE_ALL_CHANNELS=true to "
+                "ingest every joined group / subscribed channel."
             )
         from app.services.job_processor import process_job
 
@@ -277,6 +292,8 @@ def compose():
             parser=parser_registry,
             channels=neonize_groups,
             all_groups=neonize_all_groups,
+            newsletters=neonize_channels,
+            all_newsletters=neonize_all_channels,
             session_path=get_neonize_session_path(),
             process_job=process_job,
             liveness_beat_interval_seconds=RUNTIME.heartbeat_interval_seconds,
