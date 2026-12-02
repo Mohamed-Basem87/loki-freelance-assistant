@@ -37,6 +37,25 @@ def test_neonize_job_source_is_disabled_and_has_no_channel_configuration():
     assert "neonize" not in config["runtime"]["enabled_workers"]
 
 
+def test_channel_source_routes_keep_current_telegram_marketplaces(monkeypatch):
+    monkeypatch.delenv("CHANNEL_SOURCE_ROUTES", raising=False)
+    routes = config_module.get_channel_source_routes()
+
+    assert routes == {}
+
+    monkeypatch.setenv(
+        "CHANNEL_SOURCE_ROUTES",
+        "120363000000000000@g.us=nafezly,120363888888888888@newsletter=linkedin",
+    )
+    routes = config_module.get_channel_source_routes()
+    assert routes[GROUP] == "nafezly"
+    assert routes[OTHER_CHANNEL] == "linkedin"
+
+    monkeypatch.setenv("CHANNEL_SOURCE_ROUTES", f"{GROUP}=unknown-source")
+    with pytest.raises(RuntimeError, match="configured-source-id"):
+        config_module.get_channel_source_routes()
+
+
 class _Obj:
     def __init__(self, **kwargs):
         self.__dict__.update(kwargs)
@@ -67,65 +86,11 @@ def _event(
     )
 
 
-def test_unconfigured_neonize_source_does_not_log_in_or_poll():
+def test_unconfigured_neonize_source_has_no_selected_chats():
     source = NeonizeChannelJobSource()
-    assert asyncio.run(source.poll()) == []
-    assert source.identity_source == "neonize"
-
-
-def test_poll_assigns_whatsapp_chat_id_as_job_identity():
-    async def poller(channels):
-        assert channels == (GROUP,)
-        return [
-            {
-                "chat_id": GROUP,
-                "message_id": "message-7",
-                "channel_title": "Freelance Jobs",
-                "text": "Build an API",
-            }
-        ]
-
-    source = NeonizeChannelJobSource(
-        poller=poller,
-        parser=_Parser(),
-        channels=(GROUP,),
-    )
-    jobs = asyncio.run(source.poll())
-
-    assert jobs == [
-        {
-            "title": "Job from Freelance Jobs",
-            "description": "Build an API",
-            "raw_text": "Build an API",
-            "url": "",
-            "job_id": "message-7",
-            "identity_source": GROUP,
-            "source": CHANNELS_SOURCE_ID,
-        }
-    ]
-    assert source.identity_source == GROUP
-
-
-def test_configured_channel_without_injected_poller_fails_explicitly():
-    source = NeonizeChannelJobSource(
-        parser=_Parser(),
-        channels=(GROUP,),
-    )
-    with pytest.raises(RuntimeError, match="injected poller"):
-        asyncio.run(source.poll())
-
-
-@pytest.mark.parametrize(
-    "message",
-    [
-        {"message_id": "message-1", "text": "job"},
-        {"chat_id": GROUP, "text": "job"},
-    ],
-)
-def test_message_requires_stable_chat_and_message_ids(message):
-    source = NeonizeChannelJobSource(parser=_Parser())
-    with pytest.raises(ValueError):
-        source._parse_message(message)
+    assert source.channels == ()
+    assert source.group_ids == ()
+    assert source.newsletter_ids == ()
 
 
 def test_parse_event_uses_group_chat_as_identity_source():
@@ -136,6 +101,16 @@ def test_parse_event_uses_group_chat_as_identity_source():
     assert job["identity_source"] == GROUP
     assert job["source"] == CHANNELS_SOURCE_ID
     assert job["title"] == f"Job from {GROUP}"
+
+
+def test_whatsapp_chat_route_selects_marketplace_parser_and_source():
+    source = NeonizeChannelJobSource(
+        parser=_Parser(), channels=(GROUP,), channel_routes={GROUP: "nafezly"}
+    )
+    job = source.parse_event(_event())
+
+    assert job["source"] == "nafezly"
+    assert job["title"] == "Job from nafezly"
 
 
 def test_parse_event_ignores_own_messages_non_target_chats_and_empty_text():
@@ -182,7 +157,6 @@ def test_channels_and_groups_are_selected_independently():
     assert source.parse_event(_event(chat=CHANNEL)) is not None
     assert source.parse_event(_event(chat=OTHER_CHANNEL)) is None
     assert source.parse_event(_event(chat=OTHER_GROUP)) is None
-    assert source.identity_source == "neonize"
 
 
 def test_all_channels_mode_accepts_subscribed_channels_but_not_groups():
@@ -234,12 +208,13 @@ def test_handle_event_treats_classification_pending_as_expected_control_flow():
         parser=_Parser(),
         channels=(GROUP,),
         process_job=process_job,
+        pending_error_type=ClassificationPendingError,
     )
 
     assert asyncio.run(source.handle_event(_event())) is False
 
 
-def test_handle_event_logs_unexpected_failures_without_raising(monkeypatch):
+def test_handle_event_logs_and_raises_unexpected_failures(monkeypatch):
     logged = []
 
     async def _log_error(self, exc, job_id=""):
@@ -255,8 +230,283 @@ def test_handle_event_logs_unexpected_failures_without_raising(monkeypatch):
         process_job=process_job,
     )
 
-    assert asyncio.run(source.handle_event(_event())) is False
+    with pytest.raises(RuntimeError, match="boom"):
+        asyncio.run(source.handle_event(_event()))
     assert logged == [("RuntimeError", "message-7")]
+
+
+def test_worker_uses_per_chat_locks():
+    from app.adapters.sources.neonize import NeonizeChannelWorker
+
+    worker = NeonizeChannelWorker(NeonizeChannelJobSource())
+    assert worker._message_lock_for(_event(chat=GROUP)) is worker._message_lock_for(
+        _event(chat=GROUP, message_id="another")
+    )
+    assert worker._message_lock_for(_event(chat=GROUP)) is not worker._message_lock_for(
+        _event(chat=OTHER_GROUP)
+    )
+
+
+def test_worker_retries_event_failure_and_beats_during_processing(monkeypatch):
+    from app.adapters.sources import neonize as neonize_module
+    from app.adapters.sources.neonize import NeonizeChannelWorker
+
+    calls = []
+    beats = []
+
+    async def process_job(**kwargs):
+        calls.append(kwargs["job_id"])
+        if len(calls) == 1:
+            raise RuntimeError("transient failure")
+        await asyncio.sleep(0.03)
+
+    source = NeonizeChannelJobSource(
+        parser=_Parser(), channels=(GROUP,), process_job=process_job,
+        liveness_beat_interval_seconds=0.005,
+    )
+    worker = NeonizeChannelWorker(source)
+    monkeypatch.setattr(neonize_module.liveness, "beat", lambda *args: beats.append(args))
+
+    asyncio.run(worker._on_message(None, _event()))
+
+    assert calls == ["message-7", "message-7"]
+    assert len(beats) >= 3  # entry, active-processing beat, completion
+
+
+def test_worker_stops_after_configured_reconnect_attempt_limit(monkeypatch):
+    from app.adapters.sources import neonize as neonize_module
+    from app.adapters.sources.neonize import NeonizeChannelWorker
+
+    class _Client:
+        def __init__(self):
+            self.connect_calls = 0
+
+        async def connect(self):
+            self.connect_calls += 1
+            raise OSError("offline")
+
+    client = _Client()
+    source = NeonizeChannelJobSource()
+    source._build_client = lambda: client
+    worker = NeonizeChannelWorker(source)
+    worker._register_handlers = lambda _client: None
+    monkeypatch.setattr(neonize_module, "_RECONNECT_MAX_ATTEMPTS", 2)
+    monkeypatch.setattr(neonize_module, "_RECONNECT_BASE_SECONDS", 0)
+    monkeypatch.setattr(neonize_module, "_RECONNECT_MAX_SECONDS", 0)
+
+    with pytest.raises(RuntimeError, match="after 2 attempts"):
+        asyncio.run(worker.run())
+
+    assert client.connect_calls == 2
+
+
+def test_failed_normalized_event_survives_restart_and_replays(tmp_path):
+    from app.adapters.sources.neonize import NeonizeEventSpool
+
+    async def scenario():
+        path = tmp_path / "pending.sqlite3"
+        first_spool = NeonizeEventSpool(path)
+
+        async def failing_process(**kwargs):
+            raise OSError("temporary database failure")
+
+        first_source = NeonizeChannelJobSource(
+            parser=_Parser(), channels=(GROUP,), process_job=failing_process,
+            event_spool=first_spool,
+        )
+        with pytest.raises(OSError):
+            await first_source.handle_event(_event())
+        assert len(await first_spool.pending()) == 1
+        await first_spool.close()
+
+        replay_spool = NeonizeEventSpool(path)
+        replayed = []
+
+        async def recovered_process(**kwargs):
+            replayed.append(kwargs["job_id"])
+
+        recovered_source = NeonizeChannelJobSource(
+            parser=_Parser(), channels=(GROUP,), process_job=recovered_process,
+            event_spool=replay_spool,
+        )
+        assert await recovered_source.replay_pending() == 1
+        assert replayed == ["message-7"]
+        assert await replay_spool.pending() == []
+        await replay_spool.close()
+
+    asyncio.run(scenario())
+
+
+def test_history_sync_events_use_live_pipeline_in_timestamp_order():
+    from app.adapters.sources.neonize import NeonizeChannelWorker
+
+    processed = []
+
+    async def process_job(*, job, job_id, identity_source):
+        processed.append((job_id, identity_source, job["raw_text"]))
+
+    source = NeonizeChannelJobSource(
+        parser=_Parser(), channels=(GROUP,), process_job=process_job,
+    )
+    worker = NeonizeChannelWorker(source)
+    history = {
+        "Data": {
+            "conversations": [{
+                "ID": GROUP,
+                "name": "Freelance Jobs",
+                "messages": [
+                    {"message": {
+                        "key": {"remoteJID": GROUP, "ID": "newer", "fromMe": False},
+                        "messageTimestamp": 20,
+                        "message": {"conversation": "newer job"},
+                    }},
+                    {"message": {
+                        "key": {"remoteJID": GROUP, "ID": "older", "fromMe": False},
+                        "messageTimestamp": 10,
+                        "message": {"conversation": "older job"},
+                    }},
+                ],
+            }],
+        },
+    }
+
+    asyncio.run(worker._on_history_sync(None, history))
+
+    assert processed == [
+        ("older", GROUP, "older job"),
+        ("newer", GROUP, "newer job"),
+    ]
+
+
+def test_history_batch_is_fully_spooled_before_processing(tmp_path, monkeypatch):
+    from app.adapters.sources import neonize as neonize_module
+    from app.adapters.sources.neonize import NeonizeChannelWorker, NeonizeEventSpool
+
+    async def scenario():
+        spool = NeonizeEventSpool(tmp_path / "history.sqlite3")
+
+        async def failing_process(**kwargs):
+            raise OSError("pipeline unavailable")
+
+        source = NeonizeChannelJobSource(
+            parser=_Parser(), channels=(GROUP,), process_job=failing_process,
+            event_spool=spool,
+        )
+        worker = NeonizeChannelWorker(source)
+        history = {
+            "Data": {"conversations": [{
+                "ID": GROUP,
+                "endOfHistoryTransfer": True,
+                "messages": [
+                    {"message": {
+                        "key": {"remoteJID": GROUP, "ID": "one", "fromMe": False},
+                        "messageTimestamp": 10,
+                        "message": {"conversation": "first job"},
+                    }},
+                    {"message": {
+                        "key": {"remoteJID": GROUP, "ID": "two", "fromMe": False},
+                        "messageTimestamp": 20,
+                        "message": {"conversation": "second job"},
+                    }},
+                ],
+            }]},
+        }
+        monkeypatch.setattr(neonize_module, "_MESSAGE_RETRY_ATTEMPTS", 1)
+        source._log_error = lambda *args: asyncio.sleep(0)
+
+        await worker._on_history_sync(None, history)
+        assert {job["job_id"] for job in await spool.pending()} == {"one", "two"}
+        assert GROUP in worker._recovery_blocked
+        assert GROUP in worker._history_end_seen
+
+        replayed = []
+
+        async def recovered_process(**kwargs):
+            replayed.append(kwargs["job_id"])
+
+        source.process_job = recovered_process
+        await worker._recover_blocked_chats()
+        assert replayed == ["one", "two"]
+        assert GROUP not in worker._recovery_blocked
+        assert await spool.pending() == []
+        await spool.close()
+
+    asyncio.run(scenario())
+
+
+def test_initial_history_sync_seeds_without_replaying_old_messages():
+    from app.adapters.sources.neonize import NeonizeChannelWorker
+
+    processed = []
+
+    async def process_job(**kwargs):
+        processed.append(kwargs["job_id"])
+
+    source = NeonizeChannelJobSource(
+        parser=_Parser(), channels=(GROUP,), process_job=process_job,
+    )
+    worker = NeonizeChannelWorker(source)
+    initial_sync = {
+        "Data": {"syncType": 0, "conversations": [{
+            "ID": GROUP,
+            "endOfHistoryTransfer": True,
+            "messages": [{"message": {
+                "key": {"remoteJID": GROUP, "ID": "old", "fromMe": False},
+                "messageTimestamp": 10,
+                "message": {"conversation": "old job"},
+            }}],
+        }]},
+    }
+
+    asyncio.run(worker._on_history_sync(None, initial_sync))
+
+    assert processed == []
+
+
+def test_live_messages_wait_for_history_transfer_barrier(tmp_path):
+    from app.adapters.sources.neonize import (
+        NeonizeChannelWorker,
+        NeonizeEventSpool,
+    )
+
+    async def scenario():
+        processed = []
+
+        async def process_job(*, job_id, **kwargs):
+            processed.append(job_id)
+
+        spool = NeonizeEventSpool(tmp_path / "barrier.sqlite3")
+        source = NeonizeChannelJobSource(
+            parser=_Parser(), channels=(GROUP,), process_job=process_job,
+            event_spool=spool,
+        )
+        worker = NeonizeChannelWorker(source)
+        partial_history = {"Data": {"syncType": 3, "conversations": [{
+            "ID": GROUP,
+            "endOfHistoryTransfer": False,
+            "messages": [{"message": {
+                "key": {"remoteJID": GROUP, "ID": "history", "fromMe": False},
+                "messageTimestamp": 10,
+                "message": {"conversation": "history job"},
+            }}],
+        }]}}
+        final_chunk = {"Data": {"syncType": 3, "conversations": [{
+            "ID": GROUP,
+            "endOfHistoryTransfer": True,
+            "messages": [],
+        }]}}
+
+        await worker._on_history_sync(None, partial_history)
+        await worker._on_message(None, _event(message_id="live"))
+        assert processed == ["history"]
+        assert [job["job_id"] for job in await spool.pending()] == ["live"]
+
+        await worker._on_history_sync(None, final_chunk)
+        assert processed == ["history", "live"]
+        assert await spool.pending() == []
+        await spool.close()
+
+    asyncio.run(scenario())
 
 
 def test_discover_groups_logs_joined_groups_and_caches_titles(capsys):

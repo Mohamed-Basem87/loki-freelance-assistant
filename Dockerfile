@@ -22,9 +22,9 @@ RUN pip install --no-cache-dir --prefix=/install -r requirements.txt
 # Neonize ships its Go core as a separately downloaded native library.
 # Importing the package triggers a lazy loader that only raises OSError
 # when the binary is absent (it does not reliably auto-download in a
-# non-interactive container), so fetch the release asset explicitly into
-# the installed package directory while the builder has network access.
-RUN python -c "import platform, urllib.request; arch={'x86_64':'amd64','aarch64':'arm64'}.get(platform.machine().lower(), platform.machine().lower()); name=f'neonize-linux-{arch}.so'; dest=f'/install/lib/python3.11/site-packages/neonize/{name}'; urllib.request.urlretrieve(f'https://github.com/krypton-byte/neonize/releases/download/0.12.4/{name}', dest); print('downloaded', name, '->', dest)"
+# non-interactive container), so fetch the pinned release asset explicitly
+# and verify its published SHA-256 digest before copying it into the image.
+RUN python -c "import hashlib, platform, urllib.request; arch={'x86_64':'amd64','aarch64':'arm64'}.get(platform.machine().lower(), platform.machine().lower()); expected={'amd64':'a2e516b2b7862a197bf4e15fadd94607ee77db2957eeace590647e9732e4237a','arm64':'2ca06d24b407999cdb090887e9ecaed87c55637d5888da6f7d23f9445e1edde9'}; assert arch in expected, f'unsupported Neonize native architecture: {arch}'; name=f'neonize-linux-{arch}.so'; dest=f'/install/lib/python3.11/site-packages/neonize/{name}'; urllib.request.urlretrieve(f'https://github.com/krypton-byte/neonize/releases/download/0.12.4/{name}', dest); actual=hashlib.file_digest(open(dest,'rb'),'sha256').hexdigest(); assert actual == expected[arch], f'Neonize {name} SHA-256 mismatch: {actual}'; print('verified', name, actual)"
 
 
 FROM python:3.11-slim AS runtime

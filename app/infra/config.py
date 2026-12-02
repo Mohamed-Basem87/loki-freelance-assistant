@@ -81,6 +81,25 @@ def get_groq_api_key(): return _require_env("GROQ_API_KEY")
 def get_target_channels(): return _require_channel_ids("TARGET_CHANNEL_IDS")
 def get_freehub_user_id(): return _require_env("FREEHUB_USER_ID")
 
+def get_channel_source_routes():
+    """Return per-chat marketplace routes, overridable as ``chat=source`` pairs."""
+    routes = {}
+    configured = os.getenv("CHANNEL_SOURCE_ROUTES", "")
+    for entry in configured.split(","):
+        entry = entry.strip()
+        if not entry:
+            continue
+        chat_id, separator, source_id = entry.partition("=")
+        chat_id, source_id = chat_id.strip().lower(), source_id.strip().lower()
+        valid_source_ids = {profile.id.lower() for profile in SOURCES}
+        if not separator or not chat_id or source_id not in valid_source_ids:
+            raise RuntimeError(
+                "CHANNEL_SOURCE_ROUTES must contain comma-separated "
+                "chat_id=<configured-source-id> entries."
+            )
+        routes[chat_id] = source_id
+    return routes
+
 # Backward-compatible values when configured; absent values stay None until an
 # adapter is selected and asks for them.
 API_ID = int(os.getenv("API_ID")) if os.getenv("API_ID", "").strip().isdigit() else None

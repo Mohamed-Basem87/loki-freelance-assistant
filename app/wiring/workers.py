@@ -165,8 +165,9 @@ def default_registry(runtime=None):
             )
         worker = NeonizeChannelWorker(source)
         registry.register("neonize", worker.run)
-        if hasattr(source, "aclose"):
-            registry.register_shutdown(source.aclose)
+        shutdown = getattr(source, "shutdown", None) or getattr(source, "aclose", None)
+        if shutdown is not None:
+            registry.register_shutdown(shutdown)
     from app.infra.heartbeat import heartbeat_loop
     registry.register("heartbeat", heartbeat_loop)
 

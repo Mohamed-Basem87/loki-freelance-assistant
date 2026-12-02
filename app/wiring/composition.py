@@ -28,7 +28,10 @@ from app.adapters.sources.registry import register as register_source_factory
 from app.adapters.sources.freehub import FreeHubApiClient, FreeHubJobSource
 from app.adapters.sources.freehub_recovery import FreeHubDescriptionRecovery
 from app.adapters.sources.telegram import TelegramChannelJobSource
-from app.adapters.sources.neonize import NeonizeChannelJobSource
+from app.adapters.sources.neonize import (
+    NeonizeChannelJobSource,
+    NeonizeEventSpool,
+)
 from app.adapters.sources.scraper_file import (
     LinkedInFileJobSource,
     WuzzufFileJobSource,
@@ -48,6 +51,7 @@ from app.infra.config import (
     get_neonize_channel_ids,
     get_neonize_group_ids,
     get_neonize_session_path,
+    get_channel_source_routes,
     SESSION_NAME,
 )
 
@@ -181,6 +185,9 @@ def compose():
             api_hash=overrides.pop("api_hash", get_api_hash()),
             phone_number=overrides.pop("phone_number", get_phone_number()),
             session_name=overrides.pop("session_name", SESSION_NAME),
+            channel_routes=overrides.pop(
+                "channel_routes", get_channel_source_routes()
+            ),
             batch_limit=overrides.pop("batch_limit", None),
             max_recovery_messages=overrides.pop(
                 "max_recovery_messages", RECOVERY.telegram_max_messages
@@ -192,22 +199,6 @@ def compose():
             recovery_retry_cap_seconds=overrides.pop(
                 "recovery_retry_cap_seconds", RECOVERY.telegram_retry_cap_seconds
             ),
-        )
-
-    def _neonize_factory(**overrides):
-        return NeonizeChannelJobSource(
-            poller=overrides.pop("poller", None),
-            parser=overrides.pop("parser", None) or parser_registry,
-            channels=overrides.pop("channels", None) or get_neonize_group_ids(),
-            groups=overrides.pop("groups", None),
-            all_groups=overrides.pop("all_groups", get_neonize_all_groups()),
-            newsletters=overrides.pop("newsletters", None) or get_neonize_channel_ids(),
-            all_newsletters=overrides.pop(
-                "all_newsletters", get_neonize_all_channels()
-            ),
-            session_path=overrides.pop(
-                "session_path", None
-            ) or get_neonize_session_path(),
         )
 
     def _scraper_file_factory(source_class, **overrides):
@@ -226,12 +217,14 @@ def compose():
         if not _cfg.enabled:
             continue
         _adapter = _adapter_type(_cfg.adapter)
+        if _adapter is NeonizeChannelJobSource:
+            # Neonize is constructed once as a live session owner below;
+            # it has no generic poll-mode source factory.
+            continue
         if _adapter is FreeHubJobSource:
             register_source_factory(_cfg.id, _freehub_factory)
         elif _adapter is TelegramChannelJobSource:
             register_source_factory(_cfg.id, _telegram_channels_factory)
-        elif _adapter is NeonizeChannelJobSource:
-            register_source_factory(_cfg.id, _neonize_factory)
         elif _adapter in (LinkedInFileJobSource, WuzzufFileJobSource):
             register_source_factory(
                 _cfg.id, partial(_scraper_file_factory, _adapter)
@@ -254,6 +247,7 @@ def compose():
             api_hash=get_api_hash(),
             phone_number=get_phone_number(),
             session_name=SESSION_NAME,
+            channel_routes=get_channel_source_routes(),
             max_recovery_messages=RECOVERY.telegram_max_messages,
             recovery_retry_base_seconds=RECOVERY.telegram_retry_base_seconds,
             recovery_retry_cap_seconds=RECOVERY.telegram_retry_cap_seconds,
@@ -286,7 +280,10 @@ def compose():
                 "NEONIZE_ALL_GROUPS=true / NEONIZE_ALL_CHANNELS=true to "
                 "ingest every joined group / subscribed channel."
             )
-        from app.services.job_processor import process_job
+        from app.services.job_processor import (
+            ClassificationPendingError,
+            process_job,
+        )
 
         neonize_source = NeonizeChannelJobSource(
             parser=parser_registry,
@@ -295,7 +292,13 @@ def compose():
             newsletters=neonize_channels,
             all_newsletters=neonize_all_channels,
             session_path=get_neonize_session_path(),
+            channel_routes=get_channel_source_routes(),
             process_job=process_job,
+            error_handler=repository.log_error,
+            pending_error_type=ClassificationPendingError,
+            event_spool=NeonizeEventSpool(
+                f"{get_neonize_session_path()}.pending.sqlite3"
+            ),
             liveness_beat_interval_seconds=RUNTIME.heartbeat_interval_seconds,
         )
 

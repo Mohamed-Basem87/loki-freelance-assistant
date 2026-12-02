@@ -2,6 +2,7 @@ from app.services.job_processor import process_job, ClassificationPendingError
 from app.wiring.dependencies import logger
 from app.wiring.dependencies import parser
 from app.domain.source_ids import CHANNELS_SOURCE_ID
+from app.infra.config import get_channel_source_routes
 
 def parse_job(source, text): return parser.parse(source, text)
 
@@ -21,8 +22,9 @@ async def process_message(event):
         # this works identically on both call paths.
         chat_id = getattr(event, "chat_id", None)
 
-        job = parse_job(source, text)
-        job["source"] = CHANNELS_SOURCE_ID
+        route = get_channel_source_routes().get(str(chat_id or "").strip().lower())
+        job = parse_job(route or source, text)
+        job["source"] = route or CHANNELS_SOURCE_ID
 
         buttons = getattr(event, "buttons", None)
 

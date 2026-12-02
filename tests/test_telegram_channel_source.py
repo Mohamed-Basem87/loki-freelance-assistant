@@ -119,6 +119,24 @@ def test_poll_requests_reverse_and_emits_oldest_to_newest():
     assert jobs[0]["source"] == CHANNELS_SOURCE_ID
 
 
+def test_channel_route_selects_marketplace_parser_and_source():
+    class _RouteParser:
+        def parse(self, source, text):
+            return {"title": source, "url": ""}
+
+    source = _build(
+        _FakeClient({CHANNEL: [_msg(101)]}),
+        _FakeStateStore(),
+        channel_routes={str(CHANNEL): "mostaql"},
+    )
+    source.parser = _RouteParser()
+
+    job = asyncio.run(source.poll())[0]
+
+    assert job["source"] == "mostaql"
+    assert job["title"] == "mostaql"
+
+
 def test_watermark_only_advances_through_contiguous_confirmations():
     client = _FakeClient({CHANNEL: [_msg(101), _msg(102), _msg(103)]})
     store = _FakeStateStore()

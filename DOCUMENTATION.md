@@ -292,7 +292,8 @@ job database.
 
 # 4. Source Ingestion
 
-Loki currently supports three ingestion families:
+Loki currently supports four ingestion families (Telegram, FreeHub,
+LinkedIn/Wuzzuf scraper snapshots, and WhatsApp via Neonize):
 
 ``` text
 Telegram channels
@@ -338,10 +339,24 @@ classification and notification logic.
 -   **WhatsApp groups/chats (Neonize):** a dedicated live worker
     (`NeonizeChannelWorker`) driving the Neonize SDK: QR login on first
     run, joined-group discovery logged at connect time, bounded reconnect
-    backoff, and per-worker liveness. Each job's stable WhatsApp chat/group
-    JID is used as `identity_source` for internal identity. Telegram and
-    Neonize jobs use the configured `whatsapp_telegram_channels` source ID
-    for Redis routing.
+    backoff, and per-worker liveness. `MessageEv` and `HistorySyncEv` batches
+    use the same parser and pipeline; history batches are ordered by message
+    timestamp and staged in `sessions/neonize.db.pending.sqlite3` before
+    processing begins. Per-chat locking preserves order. Failed normalized
+    messages retry up to three times per callback and every 30 seconds from
+    the durable queue; the queue is also exposed through `backfill()` and
+    `mark_seen()`. As with Telegram's first-run seed, the initial
+    `INITIAL_BOOTSTRAP` history is not replayed as new jobs; later history
+    batches go through normal processing. The spool retains normalized
+    message text only until the
+    pipeline accepts it; protect the mounted session directory accordingly.
+    QR payload bytes are never written to logs. Each job's
+    stable WhatsApp chat/group JID is used as `identity_source` for internal
+    identity. Telegram and Neonize jobs use `CHANNEL_SOURCE_ROUTES` to map
+    each chat to a configured source ID. The known Telegram mappings are
+    not hardcoded; add every Telegram ID, WhatsApp JID, or future channel as
+    `chat_id=source_id` entries in `.env`. Unmapped chats use the generic
+    `whatsapp_telegram_channels` source ID.
 
 ### Configuration
 
@@ -494,8 +509,15 @@ The goal is:
 > **Never let a newly received event make an older unrecovered message
 > permanently unreachable.**
 
-A transient disconnect triggers a bounded exponential reconnect; fatal
-auth/session/identity errors propagate and shut the process down.
+A transient Telegram disconnect triggers bounded exponential reconnect;
+fatal auth/session/identity errors propagate and shut the process down.
+Neonize reconnects exponentially with a 60-second delay cap and a limit of
+10 consecutive failed/repeated disconnects; five minutes of stable
+connection resets the counter. Exhaustion shuts the process down. Neonize
+processes any `HistorySyncEv` batches supplied by the linked device, but it
+does not request an application-managed history window or maintain a
+Telethon-style watermark. Recovery of downtime messages therefore depends
+on which history batches the SDK emits; this is not a completeness guarantee.
 
 ------------------------------------------------------------------------
 
@@ -1455,6 +1477,7 @@ JOB_SOURCES / FREEHUB_SOURCES          enabled sources
 JOB_SOURCE_<ID>_POLL_INTERVAL          per-source cadence
 ENABLED_WORKERS                        which workers to run
 TARGET_CHANNEL_IDS                     Telegram channels to ingest
+CHANNEL_SOURCE_ROUTES                  chat_id=source_id routing
 NOTIFICATION_GUARD_ENABLED             guard on/off
 URL_SHORTENER_FAILURE_MODE             fail_open / fail_closed
 DATABASE_URL / REDIS_URL               backing services
@@ -1582,6 +1605,10 @@ classification / guard can select it
    guarantee under shifting pagination.
 -  Telegram recovery caps at 2,000 messages per pass; a CAPPED pass
    is not proof of catch-up.
+-  Neonize processes history batches delivered by `HistorySyncEv`, but it
+   does not request an application-managed history window or maintain a
+   Telethon-style per-chat message watermark. Recovery of downtime messages
+   therefore depends on which history batches the linked-device SDK emits.
 -  The Redis stream is at-least-once: Node 2 must dedupe on Job UUID.
 -  user_notifications remains in legacy ENABLED_WORKERS defaults but is
    not a registered worker.

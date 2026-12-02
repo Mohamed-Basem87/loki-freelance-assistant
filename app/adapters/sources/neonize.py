@@ -21,7 +21,10 @@ the native library or requires the SDK to be installed.
 """
 
 import asyncio
-import traceback
+import json
+import os
+import sqlite3
+import sys
 from pathlib import Path
 
 from app.domain.source_ids import CHANNELS_SOURCE_ID
@@ -31,14 +34,69 @@ from app.infra.heartbeat import (
     STATE_RECONNECTING,
 )
 from app.infra.timeouts import call_with_timeout
-from app.ports import JobSource
 
 DEFAULT_SESSION_PATH = "sessions/neonize.db"
 DEFAULT_LIVENESS_BEAT_SECONDS = 15.0
 
 _RECONNECT_BASE_SECONDS = 1.0
 _RECONNECT_MAX_SECONDS = 60.0
-_RECONNECT_MAX_ATTEMPTS = 0  # 0 = unlimited (bounded only by backoff cap)
+_RECONNECT_MAX_ATTEMPTS = 10
+_RECONNECT_RESET_AFTER_SECONDS = 300.0
+_MESSAGE_RETRY_ATTEMPTS = 3
+_PENDING_REPLAY_INTERVAL_SECONDS = 30.0
+
+
+class NeonizeEventSpool:
+    """Durable queue for normalized messages not yet accepted by the pipeline."""
+
+    def __init__(self, path):
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = asyncio.Lock()
+        self._db = sqlite3.connect(self.path, timeout=30)
+        try:
+            os.chmod(self.path, 0o600)
+        except OSError:
+            pass
+        self._db.execute(
+            "CREATE TABLE IF NOT EXISTS pending_events ("
+            "chat_id TEXT NOT NULL, message_id TEXT NOT NULL, payload TEXT NOT NULL, "
+            "queued_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, "
+            "PRIMARY KEY (chat_id, message_id))"
+        )
+        self._db.commit()
+
+    async def put(self, job):
+        async with self._lock:
+            self._db.execute(
+                "INSERT OR IGNORE INTO pending_events (chat_id, message_id, payload) "
+                "VALUES (?, ?, ?)",
+                (
+                    str(job["identity_source"]),
+                    str(job["job_id"]),
+                    json.dumps(job, ensure_ascii=False, separators=(",", ":")),
+                ),
+            )
+            self._db.commit()
+
+    async def remove(self, job):
+        async with self._lock:
+            self._db.execute(
+                "DELETE FROM pending_events WHERE chat_id = ? AND message_id = ?",
+                (str(job["identity_source"]), str(job["job_id"])),
+            )
+            self._db.commit()
+
+    async def pending(self):
+        async with self._lock:
+            rows = self._db.execute(
+                "SELECT payload FROM pending_events ORDER BY queued_at, rowid"
+            ).fetchall()
+        return [json.loads(row[0]) for row in rows]
+
+    async def close(self):
+        async with self._lock:
+            self._db.close()
 
 
 def _value(obj, name, default=None):
@@ -114,34 +172,30 @@ def _extract_message_text(message):
         return _fallback_extract_text(message)
 
 
-class NeonizeChannelJobSource(JobSource):
-    """WhatsApp groups/chats exposed through the common ``JobSource`` port.
-
-    ``poll()`` remains available for the generic-poller seam (and tests),
-    but production runs the dedicated :class:`NeonizeChannelWorker`, which
-    feeds live ``MessageEv`` events into :meth:`handle_event`.
-    """
+class NeonizeChannelJobSource:
+    """Live WhatsApp event source consumed by :class:`NeonizeChannelWorker`."""
 
     id = "neonize"
 
     def __init__(
         self,
-        poller=None,
         parser=None,
         channels=(),
         *,
-        groups=None,
         all_groups=False,
         newsletters=None,
         all_newsletters=False,
         session_path=None,
         client=None,
         process_job=None,
+        error_handler=None,
+        pending_error_type=None,
+        event_spool=None,
         liveness_beat_interval_seconds=None,
+        channel_routes=None,
     ):
-        self._poller = poller
         self.parser = parser
-        self.channels = tuple(channels or groups or ())
+        self.channels = tuple(channels or ())
         self.group_ids = tuple(
             dict.fromkeys(
                 str(group).strip()
@@ -165,18 +219,19 @@ class NeonizeChannelJobSource(JobSource):
         self.session_path = str(session_path or DEFAULT_SESSION_PATH)
         self.client = client
         self.process_job = process_job
+        self.error_handler = error_handler
+        self.pending_error_type = pending_error_type
+        self.event_spool = event_spool
+        self.channel_routes = {
+            str(chat_id).strip().lower(): str(source_id).strip().lower()
+            for chat_id, source_id in (channel_routes or {}).items()
+        }
+        self._processing_locks = {}
         self.liveness_beat_interval_seconds = float(
             liveness_beat_interval_seconds
             or DEFAULT_LIVENESS_BEAT_SECONDS
         )
         self._chat_titles = {}
-
-    @property
-    def identity_source(self):
-        selected = (*self.group_ids, *self.newsletter_ids)
-        if len(selected) == 1:
-            return selected[0]
-        return self.id
 
     def _accepts_chat(self, chat_id):
         normalized = str(chat_id or "").strip().lower()
@@ -204,9 +259,6 @@ class NeonizeChannelJobSource(JobSource):
         session_file.parent.mkdir(parents=True, exist_ok=True)
         self.client = NewAClient(str(session_file))
         return self.client
-
-    def _client_instance(self):
-        return self._build_client()
 
     def parse_event(self, event):
         """Normalize one Neonize ``MessageEv`` into the common job model.
@@ -241,32 +293,60 @@ class NeonizeChannelJobSource(JobSource):
                 "turn WhatsApp messages into job payloads."
             )
 
-        job = self.parser.parse(channel_title, text)
+        route = self.channel_routes.get(chat_id.strip().lower())
+        job = self.parser.parse(route or channel_title, text)
         job["job_id"] = message_id
         job["identity_source"] = chat_id
-        job["source"] = CHANNELS_SOURCE_ID
+        job["source"] = route or CHANNELS_SOURCE_ID
         return job
 
     async def _process(self, job):
-        process = self.process_job
-        if process is None:
-            from app.services.job_processor import process_job
+        identity_source = str(job["identity_source"])
+        lock = self._processing_locks.get(identity_source)
+        if lock is None:
+            lock = self._processing_locks[identity_source] = asyncio.Lock()
+        async with lock:
+            if self.event_spool is not None:
+                await self.event_spool.put(job)
+            process = self.process_job
+            if process is None:
+                from app.services.job_processor import process_job
 
-            process = process_job
-        await process(
-            job=job,
-            job_id=str(job["job_id"]),
-            identity_source=str(job["identity_source"]),
-        )
+                process = process_job
+            try:
+                await process(
+                    job=job,
+                    job_id=str(job["job_id"]),
+                    identity_source=identity_source,
+                )
+            except Exception as exc:
+                if (
+                    self.pending_error_type is not None
+                    and isinstance(exc, self.pending_error_type)
+                ):
+                    if self.event_spool is not None:
+                        await self.event_spool.remove(job)
+                raise
+            else:
+                if self.event_spool is not None:
+                    await self.event_spool.remove(job)
 
     async def _log_error(self, exc, job_id=""):
         try:
-            from app.wiring.dependencies import logger
-
-            await logger.log_error("Neonize", exc, job_id, save=False)
+            if self.error_handler is not None:
+                await self.error_handler(self.id, exc, job_id, save=False)
+            else:
+                print(
+                    f"[NEONIZE] Error processing message {job_id!r}: {exc}",
+                    file=sys.stderr,
+                    flush=True,
+                )
         except Exception:
-            # Never let an audit-path failure kill the live message handler.
-            traceback.print_exc()
+            print(
+                f"[NEONIZE] Error audit failed for message {job_id!r}",
+                file=sys.stderr,
+                flush=True,
+            )
 
     async def handle_event(self, event):
         """Parse and process one live WhatsApp event.
@@ -283,13 +363,95 @@ class NeonizeChannelJobSource(JobSource):
             await self._process(job)
             return True
         except Exception as exc:
-            from app.services.job_processor import ClassificationPendingError
-
-            if isinstance(exc, ClassificationPendingError):
+            if self.pending_error_type is not None and isinstance(exc, self.pending_error_type):
                 return False
             job_id = str(job.get("job_id", "")) if job else ""
             await self._log_error(exc, job_id)
-            return False
+            raise
+
+    async def replay_pending(
+        self, *, chat_ids=None, exclude_chat_ids=(), only_history=False
+    ):
+        """Retry normalized events that survived a process restart."""
+        if self.event_spool is None:
+            return 0
+        allowed = None if chat_ids is None else {str(chat) for chat in chat_ids}
+        excluded = {str(chat) for chat in exclude_chat_ids}
+        replayed = 0
+        for job in await self.event_spool.pending():
+            chat_id = str(job.get("identity_source", ""))
+            if (allowed is not None and chat_id not in allowed) or chat_id in excluded:
+                continue
+            if only_history and not job.get("_history_recovery"):
+                continue
+            try:
+                await self._process(job)
+            except Exception as exc:
+                if self.pending_error_type is not None and isinstance(exc, self.pending_error_type):
+                    continue
+                await self._log_error(exc, str(job.get("job_id", "")))
+                continue
+            replayed += 1
+        return replayed
+
+    async def stage_live_event(self, event):
+        """Durably queue a live event while its chat's history barrier is closed."""
+        job = self.parse_event(event)
+        if job is not None and self.event_spool is not None:
+            await self.event_spool.put(job)
+        return job
+
+    def history_sync_events(self, event):
+        """Normalize messages carried by Neonize's linked-device history sync."""
+        data = _value(event, "Data")
+        conversations = _value(data, "conversations", ()) or ()
+        batches = []
+        for conversation in conversations:
+            chat_id = _jid_to_string(_value(conversation, "ID"))
+            if not self._accepts_chat(chat_id):
+                continue
+            title = str(_value(conversation, "name", "") or "").strip()
+            if title:
+                self._chat_titles[chat_id] = title
+            history_messages = list(_value(conversation, "messages", ()) or ())
+            history_messages.sort(
+                key=lambda item: int(
+                    _value(_value(item, "message"), "messageTimestamp", 0) or 0
+                )
+            )
+            normalized = []
+            for history_item in history_messages:
+                message = _value(history_item, "message")
+                key = _value(message, "key")
+                if message is None or key is None:
+                    continue
+                remote_chat = _jid_to_string(_value(key, "remoteJID")) or chat_id
+                normalized.append({
+                    "Info": {
+                        "ID": _value(key, "ID", ""),
+                        "MessageSource": {
+                            "Chat": remote_chat,
+                            "IsFromMe": bool(_value(key, "fromMe", False)),
+                        },
+                    },
+                    "Message": _value(message, "message"),
+                })
+            batches.append((
+                chat_id,
+                normalized,
+                bool(_value(conversation, "endOfHistoryTransfer", False)),
+            ))
+        return batches
+
+    async def stage_history_events(self, events):
+        """Persist a whole history batch before processing its first message."""
+        if self.event_spool is None:
+            return
+        for event in events:
+            job = self.parse_event(event)
+            if job is not None:
+                job["_history_recovery"] = True
+                await self.event_spool.put(job)
 
     async def discover_groups(self, client):
         """Enumerate joined groups, log their JIDs/names, and cache titles.
@@ -396,51 +558,6 @@ class NeonizeChannelJobSource(JobSource):
                 )
         return tuple(discovered)
 
-    async def poll(self):
-        """Generic-poller compatibility path (not used in production).
-
-        The live worker drives :meth:`handle_event`; this method exists so
-        the adapter still satisfies the port and can be exercised/tested
-        with an injected poller.
-        """
-        if not self.group_ids and not self.all_groups:
-            return []
-        if self._poller is None:
-            raise RuntimeError(
-                "NeonizeChannelJobSource requires the dedicated "
-                "NeonizeChannelWorker for live messages, or an injected "
-                "poller in tests."
-            )
-        if self.parser is None:
-            raise RuntimeError(
-                "NeonizeChannelJobSource requires an injected parser to "
-                "turn WhatsApp messages into job payloads."
-            )
-        messages = await self._poller(self.group_ids)
-        return [self._parse_message(message) for message in messages]
-
-    def _parse_message(self, message):
-        """Normalize a plain dict message (poller seam/tests)."""
-        chat_id = message.get("chat_id")
-        message_id = message.get("message_id")
-        text = str(message.get("text") or "")
-        if chat_id is None or str(chat_id).strip() == "":
-            raise ValueError("Neonize message is missing its stable WhatsApp chat ID")
-        if message_id is None or str(message_id).strip() == "":
-            raise ValueError("Neonize message is missing its stable message ID")
-        if not self._accepts_chat(chat_id):
-            return None
-        chat_id = str(chat_id)
-        channel_title = str(message.get("channel_title") or chat_id).strip()
-        job = self.parser.parse(channel_title, text)
-        job["job_id"] = str(message_id)
-        job["identity_source"] = chat_id
-        job["source"] = CHANNELS_SOURCE_ID
-        return job
-
-    def normalize(self, job):
-        return job
-
     async def aclose(self):
         """Stop the SDK client exactly once, tolerating an already-broken
         socket so shutdown/reconnect is never blocked by cleanup."""
@@ -464,6 +581,11 @@ class NeonizeChannelJobSource(JobSource):
                     flush=True,
                 )
 
+    async def shutdown(self):
+        await self.aclose()
+        if self.event_spool is not None:
+            await self.event_spool.close()
+
 
 class NeonizeChannelWorker:
     """Canonical live WhatsApp worker.
@@ -476,7 +598,48 @@ class NeonizeChannelWorker:
 
     def __init__(self, source):
         self.source = source
-        self._message_lock = asyncio.Lock()
+        self._message_locks = {}
+        self._recovery_blocked = set()
+        self._history_end_seen = set()
+        self._deferred_jobs = {}
+
+    def _message_lock_for(self, event):
+        info = _value(event, "Info")
+        source = _value(info, "MessageSource")
+        chat_id = _jid_to_string(_value(source, "Chat"))
+        return self._message_lock_by_id(chat_id)
+
+    def _message_lock_by_id(self, chat_id):
+        key = chat_id or "__unknown__"
+        lock = self._message_locks.get(key)
+        if lock is None:
+            lock = self._message_locks[key] = asyncio.Lock()
+        return lock
+
+    async def _beat_during_message(self):
+        try:
+            while True:
+                await asyncio.sleep(self.source.liveness_beat_interval_seconds)
+                liveness.beat("neonize", STATE_ALIVE)
+        except asyncio.CancelledError:
+            return
+
+    async def _replay_pending_loop(self):
+        while True:
+            try:
+                await self.source.replay_pending(
+                    exclude_chat_ids=self._recovery_blocked
+                )
+                await self._recover_blocked_chats()
+                await asyncio.sleep(_PENDING_REPLAY_INTERVAL_SECONDS)
+            except asyncio.CancelledError:
+                return
+            except Exception as exc:
+                await self.source._log_error(exc, "pending-event-replay")
+                await asyncio.sleep(_PENDING_REPLAY_INTERVAL_SECONDS)
+
+    async def _recover_blocked_chats(self):
+        await self._recover_blocked_chats_for(tuple(self._recovery_blocked))
 
     async def _beat_while_connected(self):
         while True:
@@ -499,11 +662,7 @@ class NeonizeChannelWorker:
 
             segno.make_qr(data).terminal(compact=True)
         except Exception:
-            try:
-                payload = data.decode(errors="replace")
-            except Exception:
-                payload = repr(data)
-            print(f"[NEONIZE] QR payload: {payload}", flush=True)
+            print("[NEONIZE] QR rendering failed; payload withheld from logs.", flush=True)
         liveness.beat("neonize", STATE_ALIVE)
 
     async def _on_connected(self, client, _event):
@@ -525,15 +684,109 @@ class NeonizeChannelWorker:
                 )
 
     async def _on_message(self, _client, event):
+        chat_id = _jid_to_string(
+            _value(_value(_value(event, "Info"), "MessageSource"), "Chat")
+        )
+        if chat_id in self._recovery_blocked:
+            job = await self.source.stage_live_event(event)
+            if job is not None and self.source.event_spool is None:
+                self._deferred_jobs.setdefault(chat_id, []).append(job)
+            return
+        await self._process_event_with_retry(event, self._message_lock_for(event))
+
+    async def _on_history_sync(self, _client, event):
+        data = _value(event, "Data")
+        sync_type = _value(data, "syncType", -1)
+        initial_bootstrap = sync_type is not None and int(sync_type) == 0
+        for chat_id, messages, end_of_history in self.source.history_sync_events(event):
+            self._recovery_blocked.add(chat_id)
+            if end_of_history:
+                self._history_end_seen.add(chat_id)
+            lock = self._message_lock_by_id(chat_id)
+            async with lock:
+                if not initial_bootstrap:
+                    await self.source.stage_history_events(messages)
+                    for message_event in messages:
+                        try:
+                            await self._process_event_with_retry(
+                                message_event,
+                                lock,
+                                lock_already_acquired=True,
+                            )
+                        except Exception:
+                            break
+            await self._recover_blocked_chat(chat_id)
+
+    async def _recover_blocked_chat(self, chat_id):
+        await self._recover_blocked_chats_for((chat_id,))
+
+    async def _recover_blocked_chats_for(self, chat_ids):
+        # Recovery is oldest-first from the durable spool. The barrier is
+        # released only after the SDK marks history complete and every
+        # history row for that chat has been confirmed by the common pipeline.
+        for chat_id in chat_ids:
+            async with self._message_lock_by_id(chat_id):
+                if self.source.event_spool is None:
+                    if chat_id in self._history_end_seen:
+                        self._recovery_blocked.discard(chat_id)
+                        self._history_end_seen.discard(chat_id)
+                        await self._drain_chat(chat_id)
+                    continue
+                await self.source.replay_pending(
+                    chat_ids=(chat_id,), only_history=True
+                )
+                if chat_id not in self._history_end_seen:
+                    continue
+                pending = await self.source.event_spool.pending()
+                if any(
+                    job.get("identity_source") == chat_id
+                    and job.get("_history_recovery")
+                    for job in pending
+                ):
+                    continue
+                self._recovery_blocked.discard(chat_id)
+                self._history_end_seen.discard(chat_id)
+                await self.source.replay_pending(chat_ids=(chat_id,))
+
+    async def _drain_chat(self, chat_id):
+        if self.source.event_spool is not None:
+            await self.source.replay_pending(chat_ids=(chat_id,))
+            return
+        for job in self._deferred_jobs.pop(chat_id, []):
+            await self.source._process(job)
+
+    async def _process_event_with_retry(
+        self, event, lock, *, lock_already_acquired=False
+    ):
         liveness.beat("neonize", STATE_ALIVE)
-        async with self._message_lock:
-            await self.source.handle_event(event)
-        liveness.beat("neonize", STATE_ALIVE)
+        beat_task = asyncio.create_task(self._beat_during_message())
+        try:
+            async def process_locked():
+                for attempt in range(1, _MESSAGE_RETRY_ATTEMPTS + 1):
+                    try:
+                        await self.source.handle_event(event)
+                        break
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception:
+                        if attempt >= _MESSAGE_RETRY_ATTEMPTS:
+                            raise
+                        await asyncio.sleep(min(2 ** (attempt - 1), 5))
+            if lock_already_acquired:
+                await process_locked()
+            else:
+                async with lock:
+                    await process_locked()
+        finally:
+            beat_task.cancel()
+            await asyncio.gather(beat_task, return_exceptions=True)
+            liveness.beat("neonize", STATE_ALIVE)
 
     def _register_handlers(self, client):
-        from neonize.aioze.events import ConnectedEv, MessageEv
+        from neonize.aioze.events import ConnectedEv, HistorySyncEv, MessageEv
 
         client.event(MessageEv)(self._on_message)
+        client.event(HistorySyncEv)(self._on_history_sync)
         client.event(ConnectedEv)(self._on_connected)
         # Must be registered before connect(); otherwise the first login
         # prints no scannable QR in the container logs.
@@ -545,27 +798,38 @@ class NeonizeChannelWorker:
         liveness.register("neonize", STATE_ALIVE)
 
         while True:
+            connected_at = None
             try:
-                client = self.source._client_instance()
+                await self.source.replay_pending()
+                client = self.source._build_client()
                 self._register_handlers(client)
                 liveness.beat("neonize", STATE_ALIVE)
 
                 beat_task = asyncio.create_task(
                     self._beat_while_connected()
                 )
+                replay_task = asyncio.create_task(self._replay_pending_loop())
                 try:
                     await call_with_timeout(
                         client.connect(),
                         label="Neonize connect",
                     )
+                    connected_at = asyncio.get_running_loop().time()
                     # connect() starts the Go-side session and returns its
                     # task; idle() keeps the worker here until the live
                     # session ends. Do not put a timeout around a healthy,
                     # intentionally long-lived connection.
                     await client.idle()
+                    if (
+                        asyncio.get_running_loop().time() - connected_at
+                        >= _RECONNECT_RESET_AFTER_SECONDS
+                    ):
+                        attempts = 0
+                        delay = _RECONNECT_BASE_SECONDS
                 finally:
                     beat_task.cancel()
-                    await asyncio.gather(beat_task, return_exceptions=True)
+                    replay_task.cancel()
+                    await asyncio.gather(beat_task, replay_task, return_exceptions=True)
                     await self.source.aclose()
 
                 print(
@@ -588,6 +852,14 @@ class NeonizeChannelWorker:
                         f"(continuing anyway): {cleanup_exc}",
                         flush=True,
                     )
+
+            if (
+                connected_at is not None
+                and asyncio.get_running_loop().time() - connected_at
+                >= _RECONNECT_RESET_AFTER_SECONDS
+            ):
+                attempts = 0
+                delay = _RECONNECT_BASE_SECONDS
 
             attempts += 1
             if (

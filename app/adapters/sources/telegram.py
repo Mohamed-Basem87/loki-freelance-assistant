@@ -1181,10 +1181,15 @@ class TelegramChannelJobSource(JobSource):
         recovery_retry_base_seconds=None,
         recovery_retry_cap_seconds=None,
         liveness_beat_interval_seconds=None,
+        channel_routes=None,
     ):
         self.client = client
         self.channels = tuple(channels or ())
         self.parser = parser
+        self.channel_routes = {
+            str(chat_id).strip().lower(): str(source_id).strip().lower()
+            for chat_id, source_id in (channel_routes or {}).items()
+        }
         self.state_store = state_store
         self.api_id = api_id
         self.api_hash = api_hash
@@ -1316,14 +1321,16 @@ class TelegramChannelJobSource(JobSource):
     def _parse_message(self, message, channel, identity_source):
         text = message.raw_text or ""
         source = message.chat.title if getattr(message, "chat", None) else str(channel)
-        job = self.parser.parse(source, text)
+        route = self.channel_routes.get(str(identity_source).strip().lower())
+        parser_source = route or source
+        job = self.parser.parse(parser_source, text)
         job["job_id"] = str(message.id)
         # identity_source is the canonical channel identity resolved by
         # poll(): it always matches the _inflight key and the durable
         # watermark key that mark_seen() writes under, so a job confirmed
         # downstream is always confirmed against the right channel.
         job["identity_source"] = identity_source
-        job["source"] = CHANNELS_SOURCE_ID
+        job["source"] = route or CHANNELS_SOURCE_ID
         if not job.get("url") and getattr(message, "buttons", None):
             for row in message.buttons:
                 for button in row:

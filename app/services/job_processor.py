@@ -12,7 +12,6 @@ from app.wiring.dependencies import logger, state, dedup, stream_publisher, reso
 from app.infra.heartbeat import STATE_RUNNING, sleep_with_beats
 from app.infra.runtime_config import RUNTIME
 from app.infra.timeouts import call_with_timeout
-from app.domain.source_ids import CHANNELS_SOURCE_ID
 
 
 class ClassificationPendingError(RuntimeError):
@@ -131,16 +130,6 @@ NOTIFICATION_DTO_FIELDS = (
     "Category ID",
 )
 
-# Legacy Telegram channel IDs are normalized to the channel subscription
-# source when pending notifications created before the adapter normalization
-# are replayed.
-TELEGRAM_SOURCE_IDS = {
-    "-1001335768304": CHANNELS_SOURCE_ID,
-    "-1002142292720": CHANNELS_SOURCE_ID,
-    "-1001994689105": CHANNELS_SOURCE_ID,
-}
-
-
 def build_notification_event(final_job: dict) -> dict:
     """Build the canonical event DTO published for a finalized job.
 
@@ -165,8 +154,14 @@ def build_notification_event(final_job: dict) -> dict:
         )
     event = {field: (final_job.get(field) or "") for field in NOTIFICATION_DTO_FIELDS}
     identity_source = str(final_job.get("Identity Source") or "").strip()
-    if identity_source in TELEGRAM_SOURCE_IDS:
-        event["Source"] = TELEGRAM_SOURCE_IDS[identity_source]
+    if identity_source:
+        # Use the same operator-provided chat routing as ingestion when
+        # replaying a previously persisted notification.
+        from app.infra.config import get_channel_source_routes
+
+        route = get_channel_source_routes().get(identity_source.lower())
+        if route:
+            event["Source"] = route
     return event
 
 

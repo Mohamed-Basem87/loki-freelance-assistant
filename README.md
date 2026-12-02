@@ -56,17 +56,24 @@ Shared infrastructure: Postgres (persistence) · Redis (stream hand-off) · Tail
 
 -   **Telegram channel ingestion** through a Telethon user account
     (oldest→newest watermark semantics with a contiguous-head barrier).
--   **WhatsApp group and channel ingestion** through a dedicated live Neonize worker
-    (QR login, joined-group/channel discovery, bounded reconnect backoff,
-    and per-worker liveness). It is disabled in the baseline; enable it by
+-   **WhatsApp group and channel ingestion** through a dedicated live
+    Neonize worker (QR login, joined-group/channel discovery, per-chat
+    processing, durable retry spool, bounded reconnect backoff, and
+    per-worker liveness). It is disabled in the baseline; enable it by
     adding `neonize` to `ENABLED_WORKERS` and setting
     `NEONIZE_GROUP_IDS` / `NEONIZE_CHANNEL_IDS` (or
     `NEONIZE_ALL_GROUPS=true` / `NEONIZE_ALL_CHANNELS=true`). WhatsApp
     Channels (newsletters, `@newsletter` JIDs) are plaintext and arrive
     through the same live handler, avoiding the group sender-key path.
     Each job's stable WhatsApp chat/channel JID is its internal
-    `identity_source`; downstream routing uses the shared
-    `whatsapp_telegram_channels` source ID.
+    `identity_source`. `CHANNEL_SOURCE_ROUTES` assigns each Telegram ID or
+    WhatsApp JID to any configured source. Set the routes explicitly in
+    `.env`; no chat-to-source routes are hardcoded.
+    Unmapped chats retain the generic `whatsapp_telegram_channels` label.
+    Live messages and SDK history
+    batches share the same parser and processing path. History batches are
+    durably staged and replayed after failures or restarts; downtime recovery
+    depends on which history batches the linked device supplies.
 -   **FreeHub polling** through the FreeHub source adapter (Kafiil,
     Freelancer, Mostaql, Nafezly).
 -   **LinkedIn / Wuzzuf ingestion** from an in-container scraper that
@@ -164,7 +171,7 @@ this node:
 
 ## Source Ingestion
 
-Loki supports three ingestion families, all converging on the same
+Loki supports four ingestion families, all converging on the same
 pipeline:
 
 -   **Telegram channels** — Telethon, live events plus durable startup
@@ -175,6 +182,13 @@ pipeline:
     writes `scraper/jobs_results.json`; the `LinkedInFileJobSource` /
     `WuzzufFileJobSource` adapters poll that snapshot. The scraper runs
     **inside the container** on the same cadence as the pollers (300s).
+-   **WhatsApp** — Neonize live message events from selected groups and
+    Channels, plus `HistorySyncEv` batches from the linked device. Batches
+    are ordered, durably staged in the session volume, and replayed through
+    the normal pipeline; initial bootstrap history is seeded without
+    replaying old jobs, matching Telegram's first-run behavior. The app does
+    not request an independent historical
+    window, so completeness depends on SDK history delivery.
 
 ## Category Architecture
 
@@ -329,11 +343,11 @@ publishes it to the Redis stream `jobs:notify` (default; override with
 Job UUID, Title, Description, Source, URL, Short URL, Categories, Category ID
 ```
 
-For Telegram jobs, `Source` is normalized using the channel's `Identity
-Source` when it matches a configured Telegram-to-platform mapping. The current
-database-confirmed mappings are `-1001335768304` → `nafezly`,
-`-1002142292720` → `mostaql`, and `-1001994689105` → `mostaql`. Unmapped
-Telegram sources and non-Telegram sources retain their stored `Source`.
+Telegram and WhatsApp channel jobs use per-chat source routing. Configure
+each route with comma-separated
+`chat_id=source_id` entries in `CHANNEL_SOURCE_ROUTES`; for example,
+`-1001335768304=nafezly,12345@g.us=mostaql`. Routes accept any source ID configured in
+`config/project.json`. Unmapped chats keep the generic channel source label.
 
 Ordering is the crash-safety invariant: **publish happens before the job
 is marked `Complete`**. If the publish fails, `Notification Status` stays
