@@ -70,6 +70,7 @@ from telethon import TelegramClient, events, errors as _errors, utils
 
 from app.wiring.dependencies import logger, state
 from app.services.message_processor import process_message
+from app.domain.source_ids import CHANNELS_SOURCE_ID
 from app.ports import JobSource
 from app.infra.timeouts import call_with_timeout, iter_with_timeout
 from app.infra.heartbeat import (
@@ -1322,7 +1323,7 @@ class TelegramChannelJobSource(JobSource):
         # watermark key that mark_seen() writes under, so a job confirmed
         # downstream is always confirmed against the right channel.
         job["identity_source"] = identity_source
-        job["source"] = source
+        job["source"] = CHANNELS_SOURCE_ID
         if not job.get("url") and getattr(message, "buttons", None):
             for row in message.buttons:
                 for button in row:

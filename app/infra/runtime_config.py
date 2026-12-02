@@ -177,22 +177,38 @@ if _job_source_selector:
 else:
     JOB_SOURCES = _all_job_sources
 
+_freehub_source_items = tuple(
+    item for item in _source_items if item.get("freehub_source", True)
+)
 _env_source_ids = _env("FREEHUB_SOURCES")
-_source_ids = tuple(x.strip().lower() for x in (_env_source_ids.split(",") if _env_source_ids else [x["id"] for x in _source_items]) if x.strip())
-_known_upstream_source_ids = {x["id"].lower() for x in _source_items}
+_source_ids = tuple(
+    value.strip().lower()
+    for value in (
+        _env_source_ids.split(",")
+        if _env_source_ids
+        else [item["id"] for item in _freehub_source_items]
+    )
+    if value.strip()
+)
+_known_upstream_source_ids = {
+    item["id"].lower() for item in _freehub_source_items
+}
 _unknown_upstream_sources = sorted(set(_source_ids) - _known_upstream_source_ids)
 if _unknown_upstream_sources:
     raise ValueError(f"FREEHUB_SOURCES contains unknown upstream source(s): {', '.join(_unknown_upstream_sources)}")
-_source_map = {x["id"]: x for x in _source_items}
 _profiles = [
-    SourceProfile(x, _source_map[x]["display_name"], tuple(_source_map[x]["aliases"]))
-    for x in _source_ids
-    if x in _source_map
+    SourceProfile(
+        item["id"],
+        item["display_name"],
+        tuple(item.get("aliases", ())),
+    )
+    for item in _source_items
 ]
 # JOB_SOURCES are adapter identities, not upstream platform identities.
-# Never synthesize an upstream SourceProfile from a JobSource adapter.
+# Source profiles may include transports. Only items marked as FreeHub
+# upstream sources participate in FreeHub polling.
 SOURCES = tuple(_profiles)
-SOURCE_IDS = tuple(x.id for x in SOURCES)
+SOURCE_IDS = tuple(_source_ids)
 
 def _resolve_path(value: str) -> str:
     """Resolve a possibly-relative configured path against BASE_DIR.

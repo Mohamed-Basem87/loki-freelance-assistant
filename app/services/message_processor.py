@@ -1,6 +1,7 @@
 from app.services.job_processor import process_job, ClassificationPendingError
 from app.wiring.dependencies import logger
 from app.wiring.dependencies import parser
+from app.domain.source_ids import CHANNELS_SOURCE_ID
 
 def parse_job(source, text): return parser.parse(source, text)
 
@@ -21,6 +22,7 @@ async def process_message(event):
         chat_id = getattr(event, "chat_id", None)
 
         job = parse_job(source, text)
+        job["source"] = CHANNELS_SOURCE_ID
 
         buttons = getattr(event, "buttons", None)
 
@@ -48,15 +50,10 @@ async def process_message(event):
         await process_job(
             job=job,
             job_id=str(event.id),
-            # job["source"] (the channel *title*) stays as display/
-            # logging metadata and, in app.services.parser.parse_job, as the
-            # actual dispatch signal for Nafezly-specific parsing --
-            # it must not be repurposed as identity. The channel's
-            # numeric chat_id is stable across renames, so use that
-            # for job_uuid derivation instead; job_id (the message id)
-            # is unaffected. Falls back to the title only in the
-            # unlikely case chat_id is unavailable, matching the
-            # previous behavior exactly in that edge case.
+            # The parser receives the channel title above for
+            # source-specific parsing; the durable source label is the
+            # shared channel source ID. The numeric chat_id remains the
+            # stable internal identity used to derive job_uuid.
             identity_source=str(chat_id) if chat_id is not None else source,
         )
 

@@ -65,3 +65,27 @@ def test_job_sources_env_selector_rejects_unknown_source(monkeypatch):
 def test_freehub_adapter_id_is_not_an_upstream_source():
     from app.infra.runtime_config import SOURCES
     assert "freehub" not in {profile.id for profile in SOURCES}
+
+
+def test_channel_source_profile_is_not_polled_as_a_freehub_source():
+    from app.domain.source_ids import CHANNELS_SOURCE_ID
+    from app.infra.runtime_config import SOURCE_IDS, source_profile
+
+    channel_source = CHANNELS_SOURCE_ID
+    assert channel_source not in SOURCE_IDS
+    profile = source_profile(channel_source)
+    assert profile is not None
+    assert profile.display_name == "Whatsapp/Telegram Channels"
+
+
+def test_freehub_selector_rejects_channel_source_profile(monkeypatch):
+    import importlib
+    import app.infra.runtime_config as rc
+
+    monkeypatch.setenv("FREEHUB_SOURCES", "whatsapp_telegram_channels")
+    try:
+        with pytest.raises(ValueError, match="FREEHUB_SOURCES"):
+            importlib.reload(rc)
+    finally:
+        monkeypatch.delenv("FREEHUB_SOURCES", raising=False)
+        importlib.reload(rc)

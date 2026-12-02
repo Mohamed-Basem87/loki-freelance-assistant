@@ -14,6 +14,7 @@ import asyncio
 import pytest
 
 import app.services.job_processor as jp
+from app.domain.source_ids import CHANNELS_SOURCE_ID
 
 
 def _full_row(job_uuid="job-abc"):
@@ -112,22 +113,20 @@ def test_dto_missing_fields_become_empty_strings_preserving_order():
 
 
 @pytest.mark.parametrize(
-    ("identity_source", "source"),
+    "identity_source",
     [
-        ("-1001335768304", "nafezly"),
-        ("-1002142292720", "mostaql"),
-        ("-1001994689105", "mostaql"),
+        "-1001335768304",
+        "-1002142292720",
+        "-1001994689105",
     ],
 )
-def test_telegram_source_is_normalized_to_freehub_source_id(
-    identity_source, source
-):
+def test_legacy_telegram_source_is_normalized_to_channel_source_id(identity_source):
     row = _full_row()
     row["Identity Source"] = identity_source
 
     event = jp.build_notification_event(row)
 
-    assert event["Source"] == source
+    assert event["Source"] == CHANNELS_SOURCE_ID
     assert set(event) == set(jp.NOTIFICATION_DTO_FIELDS)
 
 

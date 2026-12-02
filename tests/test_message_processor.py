@@ -2,6 +2,7 @@ import asyncio
 from types import SimpleNamespace
 
 import app.services.message_processor as message_processor
+from app.domain.source_ids import CHANNELS_SOURCE_ID
 
 
 def _event(message_id=123):
@@ -26,7 +27,10 @@ def _fake_job(source, text):
 
 
 def test_process_message_returns_true_after_successful_processing(monkeypatch):
+    processed = {}
+
     async def fake_process_job(**kwargs):
+        processed.update(kwargs)
         return None
 
     monkeypatch.setattr(message_processor, "process_job", fake_process_job)
@@ -36,7 +40,10 @@ def test_process_message_returns_true_after_successful_processing(monkeypatch):
         lambda source, text: _fake_job(source, text),
     )
 
-    assert asyncio.run(message_processor.process_message(_event())) is True
+    event = _event()
+    assert asyncio.run(message_processor.process_message(event)) is True
+    assert processed["job"]["source"] == CHANNELS_SOURCE_ID
+    assert processed["identity_source"] == str(event.chat_id)
 
 
 def test_process_message_returns_false_when_processing_fails(monkeypatch):

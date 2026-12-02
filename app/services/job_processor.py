@@ -12,6 +12,7 @@ from app.wiring.dependencies import logger, state, dedup, stream_publisher, reso
 from app.infra.heartbeat import STATE_RUNNING, sleep_with_beats
 from app.infra.runtime_config import RUNTIME
 from app.infra.timeouts import call_with_timeout
+from app.domain.source_ids import CHANNELS_SOURCE_ID
 
 
 class ClassificationPendingError(RuntimeError):
@@ -130,12 +131,13 @@ NOTIFICATION_DTO_FIELDS = (
     "Category ID",
 )
 
-# Telegram channel IDs confirmed against the durable Source values. Store
-# source IDs in the event so Telegram and FreeHub jobs share one vocabulary.
+# Legacy Telegram channel IDs are normalized to the channel subscription
+# source when pending notifications created before the adapter normalization
+# are replayed.
 TELEGRAM_SOURCE_IDS = {
-    "-1001335768304": "nafezly",
-    "-1002142292720": "mostaql",
-    "-1001994689105": "mostaql",
+    "-1001335768304": CHANNELS_SOURCE_ID,
+    "-1002142292720": CHANNELS_SOURCE_ID,
+    "-1001994689105": CHANNELS_SOURCE_ID,
 }
 
 

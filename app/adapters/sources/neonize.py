@@ -7,6 +7,7 @@ later by the composition root.
 """
 
 from app.ports import JobSource
+from app.domain.source_ids import CHANNELS_SOURCE_ID
 
 
 class NeonizeChannelJobSource(JobSource):
@@ -51,7 +52,7 @@ class NeonizeChannelJobSource(JobSource):
         job = self.parser.parse(channel_title, text)
         job["job_id"] = str(message_id)
         job["identity_source"] = chat_id
-        job["source"] = channel_title
+        job["source"] = CHANNELS_SOURCE_ID
         return job
 
     def normalize(self, job):

@@ -21,6 +21,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from app.domain.source_ids import CHANNELS_SOURCE_ID
 from app.adapters.sources.telegram import DEFAULT_BATCH_LIMIT, TelegramChannelJobSource
 
 CHANNEL = -1001
@@ -115,7 +116,7 @@ def test_poll_requests_reverse_and_emits_oldest_to_newest():
     assert call["limit"] == 2000
     # parsed fields are pipeline-shaped and identity-stable
     assert jobs[0]["identity_source"] == str(CHANNEL)
-    assert jobs[0]["source"] == f"Channel {CHANNEL}"
+    assert jobs[0]["source"] == CHANNELS_SOURCE_ID
 
 
 def test_watermark_only_advances_through_contiguous_confirmations():

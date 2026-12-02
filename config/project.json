@@ -80,7 +80,8 @@
       "display_name": "Whatsapp/Telegram Channels",
       "aliases": [
         "whatsapp_telegram_channels"
-      ]
+      ],
+      "freehub_source": false
     }
   ],
   "runtime": {
@@ -113,8 +114,7 @@
       "notification_retry",
       "user_notifications",
       "linkedin",
-      "wuzzuf",
-      "neonize"
+      "wuzzuf"
     ],
     "telegram_recovery_retry_base_seconds": 5,
     "telegram_recovery_retry_cap_seconds": 300

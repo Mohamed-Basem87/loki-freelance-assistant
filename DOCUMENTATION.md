@@ -337,9 +337,10 @@ classification and notification logic.
     curated JSON snapshot that file-backed adapters poll.
 -   **WhatsApp channels (Neonize):** a disabled channel-source adapter
     seam. Each job's stable WhatsApp chat/group ID is used as
-    `identity_source` for internal identity. No user-facing source option
-    is registered here. The SDK client, session, and group selection are
-    not initialized in this change.
+    `identity_source` for internal identity. Telegram and Neonize channel
+    jobs use the configured `whatsapp_telegram_channels` source ID for
+    Redis routing. The SDK client, session, and group selection are not
+    initialized in this change.
 
 ### Configuration
 
@@ -347,6 +348,11 @@ Sources are configured in `config/project.json` under `job_sources` and
 selected/overridden in the environment (`JOB_SOURCES`, `FREEHUB_SOURCES`,
 `JOB_SOURCE_<ID>_POLL_INTERVAL`, `JOB_SOURCE_<ID>_ENABLED`). A job source
 runs only when it is both `enabled` and present in `ENABLED_WORKERS`.
+
+The top-level `sources` entries are source profiles; entries with
+`freehub_source: false` remain available for source-label resolution but
+are excluded from the FreeHub polling list and rejected in
+`FREEHUB_SOURCES`.
 
 The Neonize source is disabled in `config/project.json`, has no configured
 groups, and does not create a client or log in. With no groups configured,

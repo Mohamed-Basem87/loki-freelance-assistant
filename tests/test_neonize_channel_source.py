@@ -4,6 +4,7 @@ import json
 import pytest
 
 from app.adapters.sources.neonize import NeonizeChannelJobSource
+from app.domain.source_ids import CHANNELS_SOURCE_ID
 from app.infra.runtime_config import BASE_DIR
 
 
@@ -19,6 +20,7 @@ def test_neonize_job_source_is_disabled_and_has_no_channel_configuration():
     )
     assert neonize["enabled"] is False
     assert neonize["settings"] == {}
+    assert "neonize" not in config["runtime"]["enabled_workers"]
 
 
 class _Parser:
@@ -64,7 +66,7 @@ def test_poll_assigns_whatsapp_chat_id_as_job_identity():
             "url": "",
             "job_id": "message-7",
             "identity_source": "120363000@g.us",
-            "source": "Freelance Jobs",
+            "source": CHANNELS_SOURCE_ID,
         }
     ]
     assert source.identity_source == "120363000@g.us"
