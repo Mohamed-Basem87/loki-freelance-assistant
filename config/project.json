@@ -74,6 +74,13 @@
         "wuzzuf",
         "وظف"
       ]
+    },
+    {
+      "id": "whatsapp_telegram_channels",
+      "display_name": "Whatsapp/Telegram Channels",
+      "aliases": [
+        "whatsapp_telegram_channels"
+      ]
     }
   ],
   "runtime": {
