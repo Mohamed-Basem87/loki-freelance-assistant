@@ -28,6 +28,7 @@ from app.adapters.sources.registry import register as register_source_factory
 from app.adapters.sources.freehub import FreeHubApiClient, FreeHubJobSource
 from app.adapters.sources.freehub_recovery import FreeHubDescriptionRecovery
 from app.adapters.sources.telegram import TelegramChannelJobSource
+from app.adapters.sources.neonize import NeonizeChannelJobSource
 from app.adapters.sources.scraper_file import (
     LinkedInFileJobSource,
     WuzzufFileJobSource,
@@ -186,6 +187,13 @@ def compose():
             ),
         )
 
+    def _neonize_factory(**overrides):
+        return NeonizeChannelJobSource(
+            poller=overrides.pop("poller", None),
+            parser=overrides.pop("parser", None) or parser_registry,
+            channels=overrides.pop("channels", ()),
+        )
+
     def _scraper_file_factory(source_class, **overrides):
         file_path = overrides.pop("file_path", None)
         if not file_path:
@@ -206,6 +214,8 @@ def compose():
             register_source_factory(_cfg.id, _freehub_factory)
         elif _adapter is TelegramChannelJobSource:
             register_source_factory(_cfg.id, _telegram_channels_factory)
+        elif _adapter is NeonizeChannelJobSource:
+            register_source_factory(_cfg.id, _neonize_factory)
         elif _adapter in (LinkedInFileJobSource, WuzzufFileJobSource):
             register_source_factory(
                 _cfg.id, partial(_scraper_file_factory, _adapter)

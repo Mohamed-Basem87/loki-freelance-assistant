@@ -56,6 +56,9 @@ Shared infrastructure: Postgres (persistence) · Redis (stream hand-off) · Tail
 
 -   **Telegram channel ingestion** through a Telethon user account
     (oldest→newest watermark semantics with a contiguous-head barrier).
+-   **WhatsApp Channels** as a stable user-facing source label, while the
+    WhatsApp chat/group ID remains the job identity; it is disabled and
+    does not initialize Neonize, log in, or configure groups in this change.
 -   **FreeHub polling** through the FreeHub source adapter (Kafiil,
     Freelancer, Mostaql, Nafezly).
 -   **LinkedIn / Wuzzuf ingestion** from an in-container scraper that
@@ -498,7 +501,7 @@ app/
 │   ├── http/
 │   ├── parsers/
 │   ├── repositories/    # Postgres repository + migration runner
-│   ├── sources/         # freehub, telegram, scraper_file
+│   ├── sources/         # freehub, telegram, neonize, scraper_file
 │   ├── state/           # JSON state + dedup adapters
 │   └── streams/         # Redis stream publisher
 ├── domain/              # pure domain logic

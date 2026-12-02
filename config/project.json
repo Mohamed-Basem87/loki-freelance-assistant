@@ -106,7 +106,8 @@
       "notification_retry",
       "user_notifications",
       "linkedin",
-      "wuzzuf"
+      "wuzzuf",
+      "neonize"
     ],
     "telegram_recovery_retry_base_seconds": 5,
     "telegram_recovery_retry_cap_seconds": 300
@@ -134,6 +135,17 @@
       "display_name": "Telegram Channels",
       "aliases": [
         "telegram_channels"
+      ],
+      "settings": {}
+    },
+    {
+      "id": "neonize",
+      "adapter": "app.adapters.sources.neonize:NeonizeChannelJobSource",
+      "poll_interval": 60,
+      "enabled": false,
+      "display_name": "WhatsApp Channels",
+      "aliases": [
+        "whatsapp_channels"
       ],
       "settings": {}
     },

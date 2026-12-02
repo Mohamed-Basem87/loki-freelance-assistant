@@ -335,6 +335,11 @@ classification and notification logic.
     recovery. Upstream platforms: Kafiil, Freelancer, Mostaql, Nafezly.
 -   **LinkedIn/Wuzzuf:** an in-container scraper process producing a
     curated JSON snapshot that file-backed adapters poll.
+-   **WhatsApp channels (Neonize):** a disabled channel-source adapter
+    seam. Redis jobs use the stable `WhatsApp Channels` source label for
+    subscriber routing, while each job's stable WhatsApp chat/group ID is
+    used as `identity_source` for internal identity. The SDK client,
+    session, and group selection are not initialized in this change.
 
 ### Configuration
 
@@ -342,6 +347,14 @@ Sources are configured in `config/project.json` under `job_sources` and
 selected/overridden in the environment (`JOB_SOURCES`, `FREEHUB_SOURCES`,
 `JOB_SOURCE_<ID>_POLL_INTERVAL`, `JOB_SOURCE_<ID>_ENABLED`). A job source
 runs only when it is both `enabled` and present in `ENABLED_WORKERS`.
+
+The Neonize source is disabled in `config/project.json`, has no configured
+groups, and does not create a client or log in. With no groups configured,
+polling returns no messages. Its adapter accepts an injected message poller
+and uses the same parser/pipeline contract as the Telegram channel source.
+If group IDs are supplied before a client-backed poller is injected, polling
+fails explicitly rather than attempting an implicit login. Installing and
+configuring the Neonize SDK client remains a production integration step.
 
 ------------------------------------------------------------------------
 
