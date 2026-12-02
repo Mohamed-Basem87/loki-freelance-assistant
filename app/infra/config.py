@@ -25,6 +25,33 @@ def _require_channel_ids(name):
 def get_api_id(): return _require_int_env("API_ID")
 def get_api_hash(): return _require_env("API_HASH")
 def get_phone_number(): return _require_env("PHONE_NUMBER")
+def get_neonize_group_ids():
+    """WhatsApp group/chat JIDs the live Neonize worker should ingest.
+
+    Group JIDs are discovered after the first QR login (the worker logs
+    every joined group at connect time), then configured here as a
+    comma-separated list. An empty list is valid only together with
+    ``NEONIZE_ALL_GROUPS=true``; the composition root rejects the
+    ambiguous "enabled but nothing selected" case.
+    """
+    return tuple(
+        value.strip()
+        for value in os.getenv("NEONIZE_GROUP_IDS", "").split(",")
+        if value.strip()
+    )
+def get_neonize_all_groups():
+    """Process messages from every joined WhatsApp group, not just the
+    configured JIDs (intended for discovery/first-run deployments)."""
+    return os.getenv("NEONIZE_ALL_GROUPS", "").strip().lower() in {
+        "1", "true", "yes", "on",
+    }
+def get_neonize_session_path():
+    """SQLite session database used by Neonize (persisted under sessions/)."""
+    value = os.getenv("NEONIZE_SESSION_PATH", "").strip()
+    if not value:
+        return str(BASE_DIR / "sessions" / "neonize.db")
+    path = os.path.expanduser(value)
+    return path if os.path.isabs(path) else str(BASE_DIR / path)
 def get_gemini_api_keys():
     values=[x.strip() for x in _require_env("GEMINI_API_KEYS").split(",") if x.strip()]
     if not values: raise RuntimeError("GEMINI_API_KEYS is required")

@@ -5,6 +5,8 @@ from app.adapters.sources.registry import build as build_source
 from app.wiring.source_worker import SourceWorker
 from app.infra.heartbeat import liveness, STATE_ALIVE, STATE_SHUTDOWN, STATE_DEAD
 
+_NEONIZE_ADAPTER = "app.adapters.sources.neonize:NeonizeChannelJobSource"
+
 
 class WorkerRegistry:
     """Owns every long-running worker task plus its cleanup.
@@ -146,6 +148,25 @@ def default_registry(runtime=None):
         registry.register("telegram", worker.run)
         if hasattr(source, "aclose"):
             registry.register_shutdown(source.aclose)
+    # Neonize is also live-only: its MessageEv stream cannot be polled, so
+    # it runs through its dedicated worker (QR login, reconnect, group
+    # discovery) rather than the generic SourceWorker loop below. The
+    # composition root builds the canonical live source; this branch only
+    # owns registration.
+    if "neonize" in enabled:
+        from app.adapters.sources.neonize import NeonizeChannelWorker
+        source = runtime.neonize_source if runtime is not None else None
+        if source is None:
+            raise RuntimeError(
+                "The 'neonize' worker is enabled but no live Neonize source "
+                "was provided by the composition root. Enable it through "
+                "app.wiring.composition.compose() (which builds the "
+                "NEONIZE_GROUP_IDS/NEONIZE_ALL_GROUPS-configured source)."
+            )
+        worker = NeonizeChannelWorker(source)
+        registry.register("neonize", worker.run)
+        if hasattr(source, "aclose"):
+            registry.register_shutdown(source.aclose)
     from app.infra.heartbeat import heartbeat_loop
     registry.register("heartbeat", heartbeat_loop)
 
@@ -175,6 +196,11 @@ def default_registry(runtime=None):
         _adapter_owner_id[cfg.adapter] = cfg.id
 
     for cfg in _enabled_source_cfgs:
+        # Neonize has no pollable surface: it is registered above as the
+        # dedicated live worker. Registering it here too would start a
+        # second driver against the same WhatsApp session.
+        if cfg.adapter == _NEONIZE_ADAPTER:
+            continue
         source = build_source(cfg.id, **(cfg.settings or {}))
         _logger = runtime.repository if runtime is not None else None
         registry.register(

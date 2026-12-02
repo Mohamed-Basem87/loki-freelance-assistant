@@ -335,12 +335,13 @@ classification and notification logic.
     recovery. Upstream platforms: Kafiil, Freelancer, Mostaql, Nafezly.
 -   **LinkedIn/Wuzzuf:** an in-container scraper process producing a
     curated JSON snapshot that file-backed adapters poll.
--   **WhatsApp channels (Neonize):** a disabled channel-source adapter
-    seam. Each job's stable WhatsApp chat/group ID is used as
-    `identity_source` for internal identity. Telegram and Neonize channel
-    jobs use the configured `whatsapp_telegram_channels` source ID for
-    Redis routing. The SDK client, session, and group selection are not
-    initialized in this change.
+-   **WhatsApp groups/chats (Neonize):** a dedicated live worker
+    (`NeonizeChannelWorker`) driving the Neonize SDK: QR login on first
+    run, joined-group discovery logged at connect time, bounded reconnect
+    backoff, and per-worker liveness. Each job's stable WhatsApp chat/group
+    JID is used as `identity_source` for internal identity. Telegram and
+    Neonize jobs use the configured `whatsapp_telegram_channels` source ID
+    for Redis routing.
 
 ### Configuration
 
@@ -354,13 +355,23 @@ The top-level `sources` entries are source profiles; entries with
 are excluded from the FreeHub polling list and rejected in
 `FREEHUB_SOURCES`.
 
-The Neonize source is disabled in `config/project.json`, has no configured
-groups, and does not create a client or log in. With no groups configured,
-polling returns no messages. Its adapter accepts an injected message poller
-and uses the same parser/pipeline contract as the Telegram channel source.
-If group IDs are supplied before a client-backed poller is injected, polling
-fails explicitly rather than attempting an implicit login. Installing and
-configuring the Neonize SDK client remains a production integration step.
+The Neonize source is safe by default: `config/project.json` disables it
+and the default `ENABLED_WORKERS` does not include it, so no client is
+constructed and no WhatsApp session is opened. To enable it, add
+`neonize` to `ENABLED_WORKERS` and set `NEONIZE_GROUP_IDS` to the
+comma-separated group JIDs -- the worker logs every joined group after the
+first login -- or set `NEONIZE_ALL_GROUPS=true` to ingest every joined
+group. The first login prints a scannable QR code in the container logs
+(WhatsApp -> Linked devices -> Link a device).
+
+`NEONIZE_SESSION_PATH` defaults to `sessions/neonize.db`; that file (and
+therefore the mounted `sessions/` directory) must persist across container
+restarts, otherwise every restart requires another QR scan. Group IDs are
+deliberately not baked into the baseline configuration because WhatsApp
+group JIDs are only known after login. The dedicated worker is selected
+through `ENABLED_WORKERS`, like the live Telegram worker;
+`JOB_SOURCE_NEONIZE_ENABLED` only affects configuration-based source views
+and does not start the worker.
 
 ------------------------------------------------------------------------
 

@@ -83,6 +83,7 @@ UNHEALTHY = "UNHEALTHY"
 _ADAPTER_LIVENESS_IDS = {
     "app.adapters.sources.freehub:FreeHubJobSource": "freehub",
     "app.adapters.sources.telegram:TelegramChannelJobSource": "telegram",
+    "app.adapters.sources.neonize:NeonizeChannelJobSource": "neonize",
 }
 
 # Any job-source adapter under this module is backed by app.wiring.scraper_scheduler
@@ -155,6 +156,12 @@ def expected_critical_workers(enabled_workers=None, job_sources=None):
     }
     if "telegram" in enabled_workers:
         critical.add("telegram")
+    # Like Telegram, the Neonize live worker is selected directly through
+    # ENABLED_WORKERS (its MessageEv stream cannot run through the generic
+    # JobSource poller), so require its liveness key explicitly instead of
+    # relying only on a job-source entry.
+    if "neonize" in enabled_workers:
+        critical.add("neonize")
     if any(
         cfg.enabled
         and cfg.id in enabled_workers

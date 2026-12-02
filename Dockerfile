@@ -19,11 +19,18 @@ COPY requirements.txt .
 # driven by app.scraper_scheduler (no host-side cron/script).
 RUN pip install --no-cache-dir --prefix=/install -r requirements.txt
 
+# Neonize ships its Go core as a separately downloaded native library.
+# Importing the package triggers a lazy loader that only raises OSError
+# when the binary is absent (it does not reliably auto-download in a
+# non-interactive container), so fetch the release asset explicitly into
+# the installed package directory while the builder has network access.
+RUN python -c "import platform, urllib.request; arch={'x86_64':'amd64','aarch64':'arm64'}.get(platform.machine().lower(), platform.machine().lower()); name=f'neonize-linux-{arch}.so'; dest=f'/install/lib/python3.11/site-packages/neonize/{name}'; urllib.request.urlretrieve(f'https://github.com/krypton-byte/neonize/releases/download/0.12.4/{name}', dest); print('downloaded', name, '->', dest)"
+
 
 FROM python:3.11-slim AS runtime
 
 LABEL org.opencontainers.image.title="Loki Freelance Assistant"
-LABEL org.opencontainers.image.description="Freelance job monitor: Telegram + FreeHub ingestion, keyword classifier, Gemini/Groq review, Postgres audit log, Redis stream publish to a separate notification service."
+LABEL org.opencontainers.image.description="Freelance job monitor: Telegram, FreeHub and WhatsApp (Neonize) ingestion, keyword classifier, Gemini/Groq review, Postgres audit log, Redis stream publish to a separate notification service."
 LABEL org.opencontainers.image.source="https://github.com/Mohamed-Basem87/loki-freelance-assistant"
 
 ENV PYTHONUNBUFFERED=1 \
@@ -31,6 +38,13 @@ ENV PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1
 
 WORKDIR /app
+
+# python-magic (a Neonize dependency) loads libmagic at runtime. FFmpeg is
+# intentionally omitted: Neonize only logs a warning when it is missing,
+# and this ingestion path never sends/generates media.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libmagic1 \
+    && rm -rf /var/lib/apt/lists/*
 
 COPY --from=builder /install /usr/local
 

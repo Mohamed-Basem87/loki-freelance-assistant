@@ -451,6 +451,7 @@ def _cfg(id, adapter, enabled=True):
 
 _FREEHUB_CFG = _cfg("freehub", "app.adapters.sources.freehub:FreeHubJobSource")
 _TG_CHANNELS_CFG = _cfg("telegram_channels", "app.adapters.sources.telegram:TelegramChannelJobSource")
+_NEONIZE_CFG = _cfg("neonize", "app.adapters.sources.neonize:NeonizeChannelJobSource")
 _OTHER_CFG = _cfg("other", "app.adapters.sources.other:OtherJobSource")
 
 _DEFAULT_WORKERS = {
@@ -537,6 +538,43 @@ def test_expected_critical_workers_maps_telegram_channel_source_to_its_liveness_
         job_sources=[_FREEHUB_CFG, _TG_CHANNELS_CFG],
     )
     assert result == {"telegram", "freehub", "__heartbeat__"}
+
+
+def test_expected_critical_workers_maps_neonize_adapter_to_its_liveness_key():
+    """A neonize job-source entry must resolve to the 'neonize' liveness key
+    its dedicated live worker beats, not to some config-only alias."""
+    result = healthcheck.expected_critical_workers(
+        enabled_workers={"neonize"},
+        job_sources=[_NEONIZE_CFG],
+    )
+    assert result == {"neonize", "__heartbeat__"}
+
+
+def test_expected_critical_workers_requires_neonize_when_enabled_directly():
+    """The Neonize live worker is selected through ENABLED_WORKERS (it has
+    no pollable surface), so health must require it even when the
+    job-source entry itself is disabled."""
+    result = healthcheck.expected_critical_workers(
+        enabled_workers={"telegram", "neonize"},
+        job_sources=[_TG_CHANNELS_CFG],
+    )
+    assert "neonize" in result
+
+
+def test_neonize_missing_from_snapshot_is_unhealthy(tmp_paths):
+    """A dead/vanished WhatsApp worker must fail health even though the
+    heartbeat loop is alive."""
+    _, _, heartbeat_path = tmp_paths
+    _write_worker_snapshot(
+        heartbeat_path,
+        {"telegram": "alive", "__heartbeat__": "alive"},
+    )
+    state, _ = healthcheck.check_worker_runtime_health(
+        heartbeat_path,
+        max_age_seconds=90,
+        critical_workers={"telegram", "neonize", "__heartbeat__"},
+    )
+    assert state == healthcheck.UNHEALTHY
 
 
 def test_expected_critical_workers_omits_disabled_and_unselected_sources():

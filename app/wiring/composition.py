@@ -43,6 +43,9 @@ from app.infra.config import (
     get_api_hash,
     get_phone_number,
     get_freehub_user_id,
+    get_neonize_all_groups,
+    get_neonize_group_ids,
+    get_neonize_session_path,
     SESSION_NAME,
 )
 
@@ -55,7 +58,8 @@ class Runtime:
     def __init__(self, repository, state, dedup, stream_publisher,
                  parser_registry, guard=None,
                  http_transport=None,
-                 shutdown_hooks=(), telegram_source=None):
+                 shutdown_hooks=(), telegram_source=None,
+                 neonize_source=None):
         self.repository = repository
         self.state = state
         self.dedup = dedup
@@ -65,6 +69,7 @@ class Runtime:
         self.http_transport = http_transport
         self.shutdown_hooks = tuple(shutdown_hooks)
         self.telegram_source = telegram_source
+        self.neonize_source = neonize_source
 
     async def initialize_database(self):
         await self.repository.initialize()
@@ -191,7 +196,12 @@ def compose():
         return NeonizeChannelJobSource(
             poller=overrides.pop("poller", None),
             parser=overrides.pop("parser", None) or parser_registry,
-            channels=overrides.pop("channels", ()),
+            channels=overrides.pop("channels", None) or get_neonize_group_ids(),
+            groups=overrides.pop("groups", None),
+            all_groups=overrides.pop("all_groups", get_neonize_all_groups()),
+            session_path=overrides.pop(
+                "session_path", None
+            ) or get_neonize_session_path(),
         )
 
     def _scraper_file_factory(source_class, **overrides):
@@ -244,6 +254,34 @@ def compose():
             liveness_beat_interval_seconds=RUNTIME.heartbeat_interval_seconds,
         )
 
+    # Canonical live WhatsApp source (drives the 'neonize' worker). The
+    # group JIDs are operator-supplied because WhatsApp group identifiers
+    # are only known after the first QR login; the worker logs every joined
+    # group at connect time so they can be copied into NEONIZE_GROUP_IDS.
+    # Refuse an enabled-but-unconfigured worker instead of silently
+    # connecting and ingesting nothing.
+    neonize_source = None
+    if "neonize" in RUNTIME.enabled_workers:
+        neonize_groups = get_neonize_group_ids()
+        neonize_all_groups = get_neonize_all_groups()
+        if not neonize_groups and not neonize_all_groups:
+            raise RuntimeError(
+                "The 'neonize' worker is enabled but NEONIZE_GROUP_IDS is "
+                "empty. Set NEONIZE_GROUP_IDS to the comma-separated group "
+                "JIDs logged by the first login, or set "
+                "NEONIZE_ALL_GROUPS=true to ingest every joined group."
+            )
+        from app.services.job_processor import process_job
+
+        neonize_source = NeonizeChannelJobSource(
+            parser=parser_registry,
+            channels=neonize_groups,
+            all_groups=neonize_all_groups,
+            session_path=get_neonize_session_path(),
+            process_job=process_job,
+            liveness_beat_interval_seconds=RUNTIME.heartbeat_interval_seconds,
+        )
+
     # Guard stays in this node: it durably decides notify/do_not_notify
     # per job. Everything downstream of that decision (fan-out,
     # rendering, delivery) moved to a separate service that consumes
@@ -288,6 +326,7 @@ def compose():
         http_transport=http_transport,
         shutdown_hooks=(_shutdown_db_engine, _shutdown_state),
         telegram_source=telegram_source,
+        neonize_source=neonize_source,
     )
 
 def _adapter_type(adapter_path):

@@ -11,3 +11,4 @@ curl_cffi==0.16.3
 psycopg[binary]==3.2.10
 SQLAlchemy==2.0.36
 redis==5.2.1
+neonize==0.12.4
