@@ -336,10 +336,10 @@ classification and notification logic.
 -   **LinkedIn/Wuzzuf:** an in-container scraper process producing a
     curated JSON snapshot that file-backed adapters poll.
 -   **WhatsApp channels (Neonize):** a disabled channel-source adapter
-    seam. Redis jobs use the stable `WhatsApp Channels` source label for
-    subscriber routing, while each job's stable WhatsApp chat/group ID is
-    used as `identity_source` for internal identity. The SDK client,
-    session, and group selection are not initialized in this change.
+    seam. Each job's stable WhatsApp chat/group ID is used as
+    `identity_source` for internal identity. No user-facing source option
+    is registered here. The SDK client, session, and group selection are
+    not initialized in this change.
 
 ### Configuration
 

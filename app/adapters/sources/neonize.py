@@ -11,7 +11,6 @@ from app.ports import JobSource
 
 class NeonizeChannelJobSource(JobSource):
     id = "neonize"
-    source_label = "WhatsApp Channels"
 
     def __init__(self, poller=None, parser=None, channels=()):
         self._poller = poller
@@ -52,7 +51,7 @@ class NeonizeChannelJobSource(JobSource):
         job = self.parser.parse(channel_title, text)
         job["job_id"] = str(message_id)
         job["identity_source"] = chat_id
-        job["source"] = self.source_label
+        job["source"] = channel_title
         return job
 
     def normalize(self, job):

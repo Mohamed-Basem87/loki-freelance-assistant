@@ -64,7 +64,7 @@ def test_poll_assigns_whatsapp_chat_id_as_job_identity():
             "url": "",
             "job_id": "message-7",
             "identity_source": "120363000@g.us",
-            "source": "WhatsApp Channels",
+            "source": "Freelance Jobs",
         }
     ]
     assert source.identity_source == "120363000@g.us"

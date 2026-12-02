@@ -143,9 +143,9 @@
       "adapter": "app.adapters.sources.neonize:NeonizeChannelJobSource",
       "poll_interval": 60,
       "enabled": false,
-      "display_name": "WhatsApp Channels",
+      "display_name": "Neonize",
       "aliases": [
-        "whatsapp_channels"
+        "neonize"
       ],
       "settings": {}
     },
