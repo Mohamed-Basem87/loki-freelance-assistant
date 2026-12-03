@@ -310,6 +310,42 @@ def test_message_without_url_leaves_url_empty():
     assert job["url"] == ""
 
 
+def test_single_line_link_only_post_gets_neutral_title_not_raw_url():
+    # Real post shape from the AI & Full Stack Jobs channel: the whole
+    # message is a bare shortened link. The title must not be the URL.
+    job = parse_job("whatsapp_telegram_channels", "https://lnkd.in/p/erTUgmrZ")
+
+    assert job["title"] == "Job opportunity"
+    assert job["title"] != "https://lnkd.in/p/erTUgmrZ"
+    assert job["url"] == "https://lnkd.in/p/erTUgmrZ"
+    assert job["description"] == ""
+
+
+def test_single_line_sentence_with_trailing_link_gets_readable_title_and_body():
+    # Real post shape from the AI & Full Stack Jobs channel: one sentence
+    # followed by its link on the same line.
+    text = (
+        "EY is hiring AI Engineers in Cairo for its Technology Consulting "
+        "team, with openings from Consultant to Manager level. "
+        "https://careers.ey.com/ey/job/123"
+    )
+
+    job = parse_job("whatsapp_telegram_channels", text)
+
+    assert "https://" not in job["title"]
+    assert job["title"].startswith("EY is hiring AI Engineers in Cairo")
+    assert job["description"]
+    assert "https://" not in job["description"]
+    assert job["url"] == "https://careers.ey.com/ey/job/123"
+
+
+def test_single_line_text_without_link_keeps_title_and_empty_description():
+    job = parse_job("whatsapp_telegram_channels", "Just a title line")
+
+    assert job["title"] == "Just a title line"
+    assert job["description"] == ""
+
+
 def test_empty_source_does_not_crash_and_uses_generic_path():
     job = parse_job("", "Title only")
 
