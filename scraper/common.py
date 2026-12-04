@@ -2,8 +2,10 @@
 import asyncio
 import html as html_module
 import json
+import os
 import random
 import re
+from pathlib import Path
 from urllib.parse import urljoin, urlparse
 
 LOCATION = "Egypt"
@@ -14,6 +16,29 @@ HTTP_RETRY_DELAY = 1
 MAX_429_RETRIES = 3
 BACKOFF_429 = 4
 MAX_STORED_DESCRIPTION_CHARS = 200_000
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+
+
+def scraper_data_dir():
+    """Directory for scraper snapshots and durable cursor/seen state.
+
+    Defaults to ``database/scraper`` under the project root. That directory
+    is already the app's persisted runtime-data mount (``/app/database`` in
+    the container), so state survives container recreation instead of
+    living beside the code in ``/app/scraper``. Set ``SCRAPER_DATA_DIR`` to
+    an absolute path (or a path relative to the project root) to override.
+    """
+    configured = os.environ.get("SCRAPER_DATA_DIR", "").strip()
+    if configured:
+        path = Path(configured).expanduser()
+        return path if path.is_absolute() else PROJECT_ROOT / path
+    return PROJECT_ROOT / "database" / "scraper"
+
+
+def scraper_data_file(name):
+    """Path to one scraper runtime artifact inside :func:`scraper_data_dir`."""
+    return scraper_data_dir() / name
 
 def clean_text(value):
     if value is None:

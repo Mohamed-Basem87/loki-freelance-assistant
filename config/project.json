@@ -113,6 +113,10 @@
       "classification_retry",
       "notification_retry",
       "user_notifications",
+      "mostaql",
+      "kafiil",
+      "freelancer",
+      "nafezly",
       "linkedin",
       "wuzzuf"
     ],
@@ -128,7 +132,7 @@
       "id": "freehub",
       "adapter": "app.adapters.sources.freehub:FreeHubJobSource",
       "poll_interval": 60,
-      "enabled": true,
+      "enabled": false,
       "display_name": "FreeHub",
       "aliases": [
         "freehub"
@@ -157,6 +161,58 @@
       "settings": {}
     },
     {
+      "id": "mostaql",
+      "adapter": "app.adapters.sources.scraper_file:MostaqlFileJobSource",
+      "poll_interval": 60,
+      "enabled": true,
+      "display_name": "Mostaql",
+      "aliases": [
+        "mostaql"
+      ],
+      "settings": {
+        "file_path": "database/scraper/mostaql_jobs.json"
+      }
+    },
+    {
+      "id": "kafiil",
+      "adapter": "app.adapters.sources.scraper_file:KafiilFileJobSource",
+      "poll_interval": 60,
+      "enabled": true,
+      "display_name": "Kafiil",
+      "aliases": [
+        "kafiil"
+      ],
+      "settings": {
+        "file_path": "database/scraper/kafiil_jobs.json"
+      }
+    },
+    {
+      "id": "freelancer",
+      "adapter": "app.adapters.sources.scraper_file:FreelancerFileJobSource",
+      "poll_interval": 60,
+      "enabled": true,
+      "display_name": "Freelancer",
+      "aliases": [
+        "freelancer"
+      ],
+      "settings": {
+        "file_path": "database/scraper/freelancer_jobs.json"
+      }
+    },
+    {
+      "id": "nafezly",
+      "adapter": "app.adapters.sources.scraper_file:NafezlyFileJobSource",
+      "poll_interval": 60,
+      "enabled": true,
+      "display_name": "Nafezly",
+      "aliases": [
+        "nafezly"
+      ],
+      "settings": {
+        "file_path": "database/scraper/nafezly_jobs.json"
+      }
+    },
+    {
       "id": "linkedin",
       "adapter": "app.adapters.sources.scraper_file:LinkedInFileJobSource",
       "poll_interval": 300,
@@ -166,7 +222,7 @@
         "linkedin"
       ],
       "settings": {
-        "file_path": "scraper/linkedin_jobs.json"
+        "file_path": "database/scraper/linkedin_jobs.json"
       }
     },
     {
@@ -179,7 +235,7 @@
         "wuzzuf"
       ],
       "settings": {
-        "file_path": "scraper/wuzzuf_jobs.json"
+        "file_path": "database/scraper/wuzzuf_jobs.json"
       }
     }
   ]

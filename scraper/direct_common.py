@@ -1,0 +1,1098 @@
+"""Shared incremental engine for independent direct job-marketplace scrapers.
+
+Each direct platform supplies only its own URLs and parsers; this module owns
+the bounded, durable mechanics that must be identical across platforms:
+
+  * newest-first listing discovery with a bounded forward scan;
+  * a slow, durable catch-up cursor so a page missed during downtime is
+    eventually revisited without crawling the whole history every minute;
+  * a durable pending queue so a failed detail fetch is retried later and is
+    never silently skipped;
+  * request budgets, conservative concurrency/pacing, bounded retries with
+    jitter, and ``Retry-After`` / blocked-origin pauses;
+  * atomic snapshot + state writes, with the cursor/seen set advanced only
+    after the snapshot containing those records has been safely persisted;
+  * structured per-platform logs with counts and statuses, never response
+    bodies or credentials.
+
+The module performs no configuration lookup and creates no platform-specific
+state; a platform module owns its own paths and identity.
+"""
+import asyncio
+import inspect
+import json
+import os
+import random
+import re
+import tempfile
+import time
+from dataclasses import dataclass, field
+from email.utils import parsedate_to_datetime
+from pathlib import Path
+from typing import Any, Callable
+from urllib.parse import urljoin
+
+from scrapling.parser import Selector
+
+try:
+    from .common import (
+        HTTP_TIMEOUT,
+        build_output_record,
+        clean_text,
+        get_attr,
+        strip_html_tags,
+    )
+except ImportError:  # direct execution: python scraper/<platform>_scraper.py
+    from common import (
+        HTTP_TIMEOUT,
+        build_output_record,
+        clean_text,
+        get_attr,
+        strip_html_tags,
+    )
+
+try:
+    from curl_cffi.requests import AsyncSession as CurlCffiAsyncSession
+except ImportError:  # pragma: no cover - requirements pin curl_cffi
+    CurlCffiAsyncSession = None
+
+
+DEFAULT_CATCHUP_INTERVAL_SECONDS = 600.0
+DEFAULT_MAX_FORWARD_PAGES = 2
+DEFAULT_MAX_CATCHUP_PAGES = 1
+DEFAULT_MAX_DETAILS_PER_CYCLE = 20
+DEFAULT_DETAIL_CONCURRENCY = 2
+DEFAULT_DETAIL_PACING_SECONDS = 1.0
+DEFAULT_REQUEST_BUDGET_PER_CYCLE = 40
+DEFAULT_SNAPSHOT_MAX_RECORDS = 1000
+DEFAULT_MAX_PENDING = 1000
+DEFAULT_MAX_SEEN = 200_000
+
+MAX_TRANSIENT_RETRIES = 2
+BACKOFF_BASE_SECONDS = 2.0
+BACKOFF_CAP_SECONDS = 30.0
+BLOCKED_403_SECONDS = 1800.0
+BLOCKED_429_DEFAULT_SECONDS = 900.0
+MAX_RETRY_AFTER_SECONDS = 86_400.0
+
+
+class BudgetExhausted(RuntimeError):
+    """Raised when this cycle's request budget has been spent."""
+
+
+class HttpStatusError(RuntimeError):
+    """A non-retryable HTTP response."""
+
+    def __init__(self, status, url=""):
+        super().__init__(f"HTTP {status} for {url}" if url else f"HTTP {status}")
+        self.status = status
+        self.url = url
+
+
+class OriginBlocked(RuntimeError):
+    """The origin asked us to stop (rate limit / block).
+
+    We pause the whole origin and never attempt a workaround: no CAPTCHA
+    solving, access-control bypass, proxy/IP rotation, or evasion.
+    """
+
+    def __init__(self, status, retry_after, reason):
+        super().__init__(reason)
+        self.status = status
+        self.retry_after = float(retry_after or 0.0)
+        self.reason = reason
+
+
+@dataclass
+class RequestBudget:
+    limit: int
+    spent: int = 0
+
+    def available(self):
+        return self.spent < self.limit
+
+    def charge(self):
+        if not self.available():
+            raise BudgetExhausted(f"request budget of {self.limit} exhausted")
+        self.spent += 1
+
+
+class DirectResponse:
+    """Minimal response facade shared by the real client and test fakes."""
+
+    __slots__ = ("status", "url", "text", "body", "headers", "_selector")
+
+    def __init__(self, status, url="", text="", body=b"", headers=None):
+        self.status = status
+        self.url = url or ""
+        self.text = text or ""
+        self.body = body or b""
+        self.headers = {
+            str(key).lower(): str(value)
+            for key, value in dict(headers or {}).items()
+        }
+        self._selector = None
+
+    def css(self, query):
+        if self._selector is None:
+            self._selector = Selector(content=self.text or "", url=self.url)
+        return self._selector.css(query)
+
+    def json(self):
+        return json.loads(self.text)
+
+
+def coerce_response(raw):
+    if isinstance(raw, DirectResponse):
+        return raw
+    status = getattr(raw, "status", None)
+    if status is None:
+        status = getattr(raw, "status_code", None)
+    text = getattr(raw, "text", None)
+    body = getattr(raw, "content", None) or b""
+    if text is None:
+        try:
+            text = body.decode("utf-8", "ignore")
+        except Exception:
+            text = ""
+    return DirectResponse(
+        status=status,
+        url=str(getattr(raw, "url", "") or ""),
+        text=text,
+        body=body,
+        headers=getattr(raw, "headers", None),
+    )
+
+
+class DirectHttpClient:
+    """Small curl_cffi client used by the platform modules in production."""
+
+    def __init__(self, headers=None):
+        if CurlCffiAsyncSession is None:  # pragma: no cover
+            raise RuntimeError(
+                "curl_cffi is required to run direct scrapers; install "
+                "requirements.txt or inject a fetcher."
+            )
+        self.headers = dict(headers or {})
+        self._session = CurlCffiAsyncSession()
+
+    async def get(self, url):
+        raw = await self._session.get(
+            url,
+            impersonate="chrome",
+            headers=self.headers or None,
+            timeout=HTTP_TIMEOUT,
+            allow_redirects=True,
+        )
+        return coerce_response(raw)
+
+    async def aclose(self):
+        close = getattr(self._session, "close", None)
+        if close is None:
+            return
+        result = close()
+        if inspect.isawaitable(result):
+            await result
+
+
+def node_text(node):
+    """Text of a parsed node including descendants, normalized."""
+    if node is None:
+        return ""
+    try:
+        return clean_text(node.get_all_text())
+    except Exception:
+        return clean_text(getattr(node, "text", ""))
+
+
+def absolute(base, href):
+    return urljoin(base, href) if href else ""
+
+
+def extract_project_id(href, *, base=""):
+    """Return the numeric project id from a marketplace project URL.
+
+    All three HTML marketplaces use ``/project/<id>-<slug>`` links. The id
+    is the only stable identity across title edits, while the slug (and
+    therefore the full URL) can change, so callers use the id to build a
+    canonical record URL and fetch details through the listing href.
+    """
+    if not href:
+        return ""
+    full = absolute(base, href) if base else href
+    match = re.search(r"/project/(\d+)(?:[-/?#]|$)", full)
+    if match:
+        return match.group(1)
+    match = re.search(r"/project/(\d+)$", full)
+    return match.group(1) if match else ""
+
+
+def parse_retry_after(value, now):
+    """Return a bounded delay in seconds from an HTTP Retry-After header."""
+    if value is None:
+        return None
+    raw = str(value).strip()
+    if not raw:
+        return None
+    try:
+        seconds = float(raw)
+        return max(0.0, min(seconds, MAX_RETRY_AFTER_SECONDS))
+    except ValueError:
+        pass
+    try:
+        moment = parsedate_to_datetime(raw)
+    except Exception:
+        return None
+    if moment is None:
+        return None
+    try:
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=timezone_utc())
+        delay = moment.timestamp() - float(now)
+    except Exception:
+        return None
+    return max(0.0, min(delay, MAX_RETRY_AFTER_SECONDS))
+
+
+def timezone_utc():
+    from datetime import timezone
+
+    return timezone.utc
+
+
+def _repair_json_control_chars(raw):
+    """Escape raw control characters inside JSON strings.
+
+    Some marketplaces embed JSON-LD with literal newlines inside string
+    values (confirmed: Nafezly's JobPosting description/datePosted). That is
+    invalid JSON even though browsers accept the script tag, so a plain
+    ``json.loads`` rejects the whole block and loses the description.
+    """
+    out = []
+    in_string = False
+    escaping = False
+    replacements = {"\n": "\\n", "\r": "\\r", "\t": "\\t"}
+    for char in raw:
+        if in_string:
+            if escaping:
+                out.append(char)
+                escaping = False
+                continue
+            if char == "\\":
+                out.append(char)
+                escaping = True
+                continue
+            if char == '"':
+                out.append(char)
+                in_string = False
+                continue
+            if char in replacements:
+                out.append(replacements[char])
+                continue
+            if ord(char) < 0x20:
+                out.append(" ")
+                continue
+            out.append(char)
+            continue
+        if char == '"':
+            in_string = True
+        out.append(char)
+    return "".join(out)
+
+
+def tolerant_json_loads(raw):
+    try:
+        return json.loads(raw)
+    except Exception:
+        return json.loads(_repair_json_control_chars(raw))
+
+
+def extract_jsonld_jobposting_tolerant(response):
+    """Like common.extract_jsonld_jobposting, but tolerant of invalid JSON."""
+    try:
+        nodes = response.css("script[type='application/ld+json']")
+    except Exception:
+        return None
+    for node in nodes:
+        raw = getattr(node, "text", None)
+        if not raw:
+            continue
+        try:
+            data = tolerant_json_loads(raw)
+        except Exception:
+            continue
+        candidates = data if isinstance(data, list) else [data]
+        expanded = []
+        for item in candidates:
+            if isinstance(item, dict) and "@graph" in item:
+                expanded.extend(item.get("@graph") or ())
+            else:
+                expanded.append(item)
+        for item in expanded:
+            if not isinstance(item, dict):
+                continue
+            item_type = item.get("@type", "")
+            is_job = (
+                "JobPosting" in item_type
+                if isinstance(item_type, list)
+                else item_type == "JobPosting"
+            )
+            if not is_job:
+                continue
+            result = {}
+            if item.get("title"):
+                result["title"] = clean_text(item["title"])
+            if item.get("description"):
+                result["description"] = strip_html_tags(item["description"])
+            org = item.get("hiringOrganization")
+            if isinstance(org, dict) and org.get("name"):
+                result["company"] = clean_text(org["name"])
+            if result:
+                return result
+    return None
+
+
+def atomic_write_json(path, payload):
+    """Write JSON via a temporary file in the same directory + os.replace."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle = tempfile.NamedTemporaryFile(
+        mode="w",
+        encoding="utf-8",
+        dir=str(path.parent),
+        prefix=f".{path.name}.",
+        suffix=".tmp",
+        delete=False,
+    )
+    temp_path = Path(handle.name)
+    try:
+        with handle:
+            json.dump(payload, handle, ensure_ascii=False, indent=2)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp_path, path)
+    finally:
+        if temp_path.exists():
+            try:
+                temp_path.unlink()
+            except OSError:
+                pass
+
+
+def load_json(path, default):
+    try:
+        with Path(path).open("r", encoding="utf-8") as handle:
+            return json.load(handle)
+    except (OSError, ValueError):
+        return default
+
+
+def load_snapshot(path):
+    data = load_json(path, [])
+    return [item for item in data if isinstance(item, dict) and item.get("url")]
+
+
+def _empty_state(platform):
+    return {
+        "version": 1,
+        "platform": platform,
+        "seen": [],
+        "pending": [],
+        "catchup_page": 2,
+        "last_catchup_at": 0.0,
+        "last_success_at": 0.0,
+        "last_cycle_at": 0.0,
+        "blocked_until": 0.0,
+        "blocked_reason": "",
+        "last_error": "",
+    }
+
+
+def load_state(path, platform):
+    data = load_json(path, None)
+    if not isinstance(data, dict):
+        return _empty_state(platform)
+    state = _empty_state(platform)
+    state.update(data)
+    if not isinstance(state.get("seen"), list):
+        state["seen"] = []
+    if not isinstance(state.get("pending"), list):
+        state["pending"] = []
+    return state
+
+
+def _jittered_backoff(attempt):
+    base = min(BACKOFF_CAP_SECONDS, BACKOFF_BASE_SECONDS * (2 ** max(0, attempt - 1)))
+    return base + random.uniform(0, 1)
+
+
+def _format_seconds(value):
+    try:
+        return f"{float(value):.1f}"
+    except (TypeError, ValueError):
+        return "n/a"
+
+
+@dataclass
+class DirectScraper:
+    """Configuration + pipeline for one independent direct platform."""
+
+    platform: str
+    source_id: str
+    output_file: Path
+    state_file: Path
+    listing_url: Callable[[int], str]
+    parse_listing: Callable[[DirectResponse], list]
+    parse_detail: Callable[[dict, Any], dict]
+    inline_details: bool = False
+    max_forward_pages: int = DEFAULT_MAX_FORWARD_PAGES
+    max_catchup_pages: int = DEFAULT_MAX_CATCHUP_PAGES
+    catchup_interval_seconds: float = DEFAULT_CATCHUP_INTERVAL_SECONDS
+    max_details_per_cycle: int = DEFAULT_MAX_DETAILS_PER_CYCLE
+    detail_concurrency: int = DEFAULT_DETAIL_CONCURRENCY
+    detail_pacing: float = DEFAULT_DETAIL_PACING_SECONDS
+    request_budget_per_cycle: int = DEFAULT_REQUEST_BUDGET_PER_CYCLE
+    snapshot_max_records: int = DEFAULT_SNAPSHOT_MAX_RECORDS
+    max_pending: int = DEFAULT_MAX_PENDING
+    max_seen: int = DEFAULT_MAX_SEEN
+    request_headers: dict = field(default_factory=dict)
+    blocked_markers: tuple = ()
+
+    # ------------------------------------------------------------------
+    # logging
+    # ------------------------------------------------------------------
+    def _log(self, event, **fields):
+        parts = [f"[DirectScraper:{self.platform}]", str(event)]
+        for key, value in fields.items():
+            text = str(value).replace("\n", " ").replace("\r", " ")
+            parts.append(f"{key}={text}")
+        print(" ".join(parts))
+
+    # ------------------------------------------------------------------
+    # HTTP
+    # ------------------------------------------------------------------
+    async def _request(self, url, *, budget, metrics, fetcher, now, sleep):
+        attempt = 0
+        while True:
+            budget.charge()
+            metrics["requests"] += 1
+            try:
+                raw = await fetcher(url)
+            except Exception as exc:
+                metrics["transport_errors"] += 1
+                if attempt >= MAX_TRANSIENT_RETRIES:
+                    raise
+                attempt += 1
+                delay = _jittered_backoff(attempt)
+                metrics["backoff_seconds"] += delay
+                self._log(
+                    "retry",
+                    reason=type(exc).__name__,
+                    attempt=attempt,
+                    delay_s=_format_seconds(delay),
+                )
+                await sleep(delay)
+                continue
+
+            response = coerce_response(raw)
+            status_key = f"status_{response.status}"
+            metrics[status_key] = metrics.get(status_key, 0) + 1
+
+            if response.status == 200:
+                if self.blocked_markers:
+                    head = (response.text or "")[:8000].lower()
+                    if any(marker.lower() in head for marker in self.blocked_markers):
+                        raise OriginBlocked(
+                            response.status,
+                            BLOCKED_403_SECONDS,
+                            "blocked-page-marker",
+                        )
+                return response
+
+            if response.status == 429:
+                delay = parse_retry_after(
+                    response.headers.get("retry-after"), now()
+                )
+                raise OriginBlocked(
+                    response.status,
+                    delay if delay is not None else BLOCKED_429_DEFAULT_SECONDS,
+                    "rate-limited",
+                )
+
+            if response.status in (401, 403):
+                delay = parse_retry_after(
+                    response.headers.get("retry-after"), now()
+                )
+                raise OriginBlocked(
+                    response.status,
+                    delay if delay is not None else BLOCKED_403_SECONDS,
+                    "access-refused",
+                )
+
+            if response.status in (408, 425, 500, 502, 503, 504):
+                retry_after = parse_retry_after(
+                    response.headers.get("retry-after"), now()
+                )
+                if response.status == 503 and retry_after is not None:
+                    raise OriginBlocked(
+                        response.status, retry_after, "upstream-unavailable"
+                    )
+                if attempt >= MAX_TRANSIENT_RETRIES:
+                    raise HttpStatusError(response.status, url)
+                attempt += 1
+                delay = _jittered_backoff(attempt)
+                metrics["backoff_seconds"] += delay
+                self._log(
+                    "retry",
+                    reason=f"HTTP {response.status}",
+                    attempt=attempt,
+                    delay_s=_format_seconds(delay),
+                )
+                await sleep(delay)
+                continue
+
+            raise HttpStatusError(response.status, url)
+
+    # ------------------------------------------------------------------
+    # discovery
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _card_id(card):
+        value = card.get("id")
+        return str(value).strip() if value is not None else ""
+
+    def _known_ids(self, state):
+        known = {str(value) for value in state.get("seen") or []}
+        for item in state.get("pending") or []:
+            if isinstance(item, dict):
+                value = self._card_id(item)
+                if value:
+                    known.add(value)
+        return known
+
+    def _normalize_cards(self, cards):
+        normalized = []
+        for card in cards or ():
+            if not isinstance(card, dict):
+                continue
+            card_id = self._card_id(card)
+            if not card_id:
+                continue
+            card = dict(card)
+            card["id"] = card_id
+            normalized.append(card)
+        return normalized
+
+    async def _discover(self, state, *, budget, metrics, fetcher, now, sleep):
+        """Bounded newest-first discovery plus slow durable catch-up.
+
+        Two independent motions, both bounded by the cycle's request budget:
+
+        * **Forward scan.** Page 1 is always fetched. If it contains new
+          cards, a few newer pages are fetched to absorb a burst. This is
+          what keeps a 60-second cycle current.
+        * **Catch-up cursor.** Every ``catchup_interval_seconds`` one older
+          page is revisited and the cursor advances. This runs even while
+          page 1 keeps producing new cards, so a gap from downtime is
+          slowly walked back instead of never being revisited. It never
+          scans the whole history in one cycle, and it wraps to page 2 when
+          the listing is exhausted.
+
+        Nothing here persists state; the caller persists the returned
+        cursor only after the snapshot containing the discovered records
+        has been written successfully.
+        """
+        current = float(now())
+        known = self._known_ids(state)
+        new_cards = []
+        pages_fetched = 0
+        page_cache = {}
+        cursor_updates = {}
+
+        async def fetch_page(page):
+            nonlocal pages_fetched
+            if page in page_cache:
+                return page_cache[page]
+            response = await self._request(
+                self.listing_url(page),
+                budget=budget,
+                metrics=metrics,
+                fetcher=fetcher,
+                now=now,
+                sleep=sleep,
+            )
+            cards = self._normalize_cards(self.parse_listing(response))
+            page_cache[page] = cards
+            pages_fetched += 1
+            metrics["listing_pages"] += 1
+            return cards
+
+        def collect(cards):
+            found = []
+            for card in cards:
+                if card["id"] in known:
+                    continue
+                known.add(card["id"])
+                found.append(card)
+                new_cards.append(card)
+            return found
+
+        page_one = await fetch_page(1)
+        if not page_one:
+            raise RuntimeError("listing page 1 returned no recognizable job cards")
+        page_one_new = collect(page_one)
+        self._log(
+            "listing",
+            page=1,
+            cards=len(page_one),
+            new=len(page_one_new),
+        )
+
+        if page_one_new and self.max_forward_pages > 1:
+            for page in range(2, self.max_forward_pages + 1):
+                if not budget.available():
+                    break
+                try:
+                    cards = await fetch_page(page)
+                except BudgetExhausted:
+                    break
+                if not cards:
+                    break
+                page_new = collect(cards)
+                self._log(
+                    "listing",
+                    page=page,
+                    cards=len(cards),
+                    new=len(page_new),
+                )
+                if not page_new:
+                    break
+
+        catchup_page = max(2, int(state.get("catchup_page") or 2))
+        last_catchup = float(state.get("last_catchup_at") or 0.0)
+        catchup_due = (current - last_catchup) >= float(
+            self.catchup_interval_seconds
+        )
+        if catchup_due and self.max_catchup_pages > 0:
+            page = catchup_page
+            end_page = page + self.max_catchup_pages - 1
+            fetched_any = False
+            while page <= end_page:
+                if not budget.available():
+                    break
+                try:
+                    cards = await fetch_page(page)
+                except HttpStatusError as exc:
+                    if exc.status in (404, 410):
+                        page = 2
+                        break
+                    raise
+                except BudgetExhausted:
+                    break
+                fetched_any = True
+                if not cards:
+                    # Past the end of the listing: restart the slow sweep
+                    # from the oldest reachable page next time.
+                    page = 2
+                    break
+                page_new = collect(cards)
+                self._log(
+                    "listing",
+                    page=page,
+                    cards=len(cards),
+                    new=len(page_new),
+                    catchup=True,
+                )
+                page += 1
+            cursor_updates["catchup_page"] = page
+            if fetched_any:
+                cursor_updates["last_catchup_at"] = current
+        else:
+            cursor_updates["catchup_page"] = catchup_page
+
+        self._log(
+            "discover",
+            pages=pages_fetched,
+            new=len(new_cards),
+            catchup_page=cursor_updates.get("catchup_page"),
+            catchup_age_s=_format_seconds(
+                current - float(state.get("last_catchup_at") or 0.0)
+            ),
+            last_success_age_s=_format_seconds(
+                current - float(state.get("last_success_at") or 0.0)
+            ),
+        )
+        return new_cards, cursor_updates
+
+    # ------------------------------------------------------------------
+    # details
+    # ------------------------------------------------------------------
+    def _build_record(self, card, parsed):
+        description = strip_html_tags((parsed or {}).get("description") or "")
+        if not description:
+            raise ValueError("empty description")
+        title = clean_text((parsed or {}).get("title") or card.get("title") or "")
+        company = clean_text(
+            (parsed or {}).get("company") or card.get("company") or ""
+        )
+        record = build_output_record(
+            {
+                "Title": title,
+                "Description": description,
+                "Company": company,
+                "Platform": self.platform,
+                "Link": card.get("url") or "",
+            }
+        )
+        if not record.get("url"):
+            raise ValueError("missing canonical URL")
+        return record
+
+    async def _fetch_detail(self, card, *, budget, metrics, fetcher, now, sleep):
+        if self.inline_details:
+            return self.parse_detail(card, None)
+        response = await self._request(
+            card.get("detail_url") or card.get("url"),
+            budget=budget,
+            metrics=metrics,
+            fetcher=fetcher,
+            now=now,
+            sleep=sleep,
+        )
+        return self.parse_detail(card, response)
+
+    async def _process_details(
+        self, cards, *, budget, metrics, fetcher, now, sleep
+    ):
+        current = float(now())
+        successes = []
+        remaining = {}
+        blocked = None
+        semaphore = asyncio.Semaphore(max(1, int(self.detail_concurrency)))
+
+        async def one(card):
+            try:
+                async with semaphore:
+                    if not self.inline_details and self.detail_pacing:
+                        await sleep(float(self.detail_pacing))
+                    parsed = await self._fetch_detail(
+                        card,
+                        budget=budget,
+                        metrics=metrics,
+                        fetcher=fetcher,
+                        now=now,
+                        sleep=sleep,
+                    )
+                return card, parsed, None
+            except Exception as exc:  # classified below
+                return card, None, exc
+
+        results = await asyncio.gather(*(one(card) for card in cards))
+        for card, parsed, error in results:
+            card_id = self._card_id(card)
+            if error is None:
+                try:
+                    record = self._build_record(card, parsed)
+                except Exception as exc:
+                    error = exc
+                else:
+                    successes.append((card, record))
+                    metrics["detail_ok"] += 1
+                    continue
+
+            metrics["detail_failed"] += 1
+            if isinstance(error, OriginBlocked):
+                blocked = blocked or error
+                remaining[card_id] = self._pending_entry(
+                    card,
+                    error=f"{error.reason} (HTTP {error.status})",
+                    now=current,
+                )
+                continue
+            if isinstance(error, BudgetExhausted):
+                remaining[card_id] = self._pending_entry(
+                    card, error="request budget exhausted", now=current
+                )
+                continue
+            remaining[card_id] = self._pending_entry(
+                card,
+                error=f"{type(error).__name__}: {error}",
+                now=current,
+            )
+
+        return successes, remaining, blocked
+
+    @staticmethod
+    def _pending_entry(card, *, error, now):
+        entry = dict(card)
+        entry["attempts"] = int(card.get("attempts") or 0) + 1
+        entry["last_error"] = error[:500]
+        entry["last_attempt_at"] = float(now)
+        entry.setdefault("first_seen_at", float(now))
+        return entry
+
+    # ------------------------------------------------------------------
+    # snapshot
+    # ------------------------------------------------------------------
+    def _merge_snapshot(self, successes):
+        existing = load_snapshot(self.output_file)
+        new_urls = {record["url"] for _, record in successes}
+        merged = [record for _, record in successes]
+        merged.extend(
+            record for record in existing if record.get("url") not in new_urls
+        )
+        if self.snapshot_max_records > 0:
+            merged = merged[: self.snapshot_max_records]
+        atomic_write_json(self.output_file, merged)
+        return len(merged)
+
+    # ------------------------------------------------------------------
+    # run
+    # ------------------------------------------------------------------
+    async def run(self, *, fetcher=None, now=None, sleep=None, client=None):
+        now = now or time.time
+        sleep = sleep or asyncio.sleep
+        metrics = {
+            "requests": 0,
+            "listing_pages": 0,
+            "detail_ok": 0,
+            "detail_failed": 0,
+            "transport_errors": 0,
+            "backoff_seconds": 0.0,
+        }
+        started = time.monotonic()
+        state = load_state(self.state_file, self.platform)
+        current = float(now())
+        start_catchup_page = max(2, int(state.get("catchup_page") or 2))
+        start_last_catchup_at = float(state.get("last_catchup_at") or 0.0)
+        if float(state.get("blocked_until") or 0.0) > current:
+            self._log(
+                "origin_paused",
+                until=state.get("blocked_until"),
+                remaining_s=_format_seconds(
+                    float(state["blocked_until"]) - current
+                ),
+                reason=state.get("blocked_reason") or "",
+            )
+            return {
+                "platform": self.platform,
+                "skipped": True,
+                "blocked_until": state.get("blocked_until"),
+                "requests": 0,
+            }
+
+        close_client = False
+        if fetcher is None:
+            client = client or DirectHttpClient(headers=self.request_headers)
+            fetcher = client.get
+            close_client = client is not None and not hasattr(client, "_injected")
+
+        budget = RequestBudget(int(self.request_budget_per_cycle))
+        self._log(
+            "cycle_start",
+            budget=budget.limit,
+            pending=len(state.get("pending") or []),
+            catchup_page=state.get("catchup_page"),
+        )
+
+        try:
+            new_cards, cursor_updates = await self._discover(
+                state,
+                budget=budget,
+                metrics=metrics,
+                fetcher=fetcher,
+                now=now,
+                sleep=sleep,
+            )
+
+            pending_by_id = {}
+            for item in state.get("pending") or []:
+                if isinstance(item, dict):
+                    card_id = self._card_id(item)
+                    if card_id:
+                        pending_by_id[card_id] = dict(item)
+            for card in new_cards:
+                card_id = card["id"]
+                existing = pending_by_id.get(card_id)
+                entry = dict(card)
+                if existing:
+                    entry["attempts"] = int(existing.get("attempts") or 0)
+                    entry["first_seen_at"] = existing.get("first_seen_at", current)
+                else:
+                    entry["attempts"] = 0
+                    entry["first_seen_at"] = current
+                pending_by_id[card_id] = entry
+
+            capped = False
+            if len(pending_by_id) > self.max_pending > 0:
+                # Keep the oldest entries (they have waited longest and are
+                # processed first) and drop the newest. A dropped newest
+                # card is not marked seen, so it is rediscovered from page 1
+                # on a later cycle instead of being lost permanently.
+                ordered = sorted(
+                    pending_by_id.values(),
+                    key=lambda item: (
+                        float(item.get("first_seen_at") or 0.0),
+                        item["id"],
+                    ),
+                )
+                keep_ids = {item["id"] for item in ordered[: self.max_pending]}
+                dropped = len(pending_by_id) - len(keep_ids)
+                pending_by_id = {
+                    card_id: item
+                    for card_id, item in pending_by_id.items()
+                    if card_id in keep_ids
+                }
+                capped = True
+                self._log(
+                    "pending_capped",
+                    cap=self.max_pending,
+                    dropped=dropped,
+                )
+
+            queue = sorted(
+                pending_by_id.values(),
+                key=lambda item: (
+                    int(item.get("attempts") or 0),
+                    float(item.get("first_seen_at") or 0.0),
+                    item["id"],
+                ),
+            )
+            selected = queue[: max(0, int(self.max_details_per_cycle))]
+
+            successes = []
+            remaining = {}
+            blocked = None
+            if selected:
+                successes, remaining, blocked = await self._process_details(
+                    selected,
+                    budget=budget,
+                    metrics=metrics,
+                    fetcher=fetcher,
+                    now=now,
+                    sleep=sleep,
+                )
+            for card in queue[len(selected) :]:
+                card_id = self._card_id(card)
+                if card_id:
+                    remaining[card_id] = card
+
+            # Persist the snapshot BEFORE advancing seen/cursor. If this
+            # write fails, the exception propagates and no state is saved,
+            # so the same jobs are rediscovered/retried next cycle.
+            snapshot_size = None
+            if successes:
+                snapshot_size = self._merge_snapshot(successes)
+
+            seen = [str(value) for value in state.get("seen") or []]
+            seen_set = set(seen)
+            for card, _record in successes:
+                card_id = self._card_id(card)
+                if card_id and card_id not in seen_set:
+                    seen.append(card_id)
+                    seen_set.add(card_id)
+            if self.max_seen > 0:
+                seen = seen[-self.max_seen :]
+
+            state["seen"] = seen
+            state["pending"] = list(remaining.values())
+            if capped:
+                # Do not advance the catch-up cursor past cards we could not
+                # queue. Rewind to this cycle's starting page and keep the
+                # old catch-up timestamp so the next cycle retries the gap
+                # immediately rather than waiting a full interval.
+                state["catchup_page"] = start_catchup_page
+                state["last_catchup_at"] = start_last_catchup_at
+                self._log(
+                    "catchup_held",
+                    catchup_page=start_catchup_page,
+                    reason="pending_queue_capped",
+                )
+            else:
+                state["catchup_page"] = cursor_updates.get(
+                    "catchup_page", state.get("catchup_page", 2)
+                )
+                state["last_catchup_at"] = cursor_updates.get(
+                    "last_catchup_at", state.get("last_catchup_at", 0.0)
+                )
+            state["last_success_at"] = current
+            state["last_cycle_at"] = current
+            state["last_error"] = ""
+            if blocked is not None:
+                state["blocked_until"] = current + blocked.retry_after
+                state["blocked_reason"] = (
+                    f"{blocked.reason} (HTTP {blocked.status})"
+                )
+                self._log(
+                    "origin_paused",
+                    status=blocked.status,
+                    reason=blocked.reason,
+                    retry_after_s=_format_seconds(blocked.retry_after),
+                )
+            else:
+                state["blocked_until"] = 0.0
+                state["blocked_reason"] = ""
+
+            atomic_write_json(self.state_file, state)
+
+            duration = time.monotonic() - started
+            self._log(
+                "cycle_end",
+                duration_s=_format_seconds(duration),
+                requests=metrics["requests"],
+                listing_pages=metrics["listing_pages"],
+                new=len(new_cards),
+                persisted=len(successes),
+                detail_failed=metrics["detail_failed"],
+                pending=len(state["pending"]),
+                snapshot_records=snapshot_size,
+                catchup_page=state["catchup_page"],
+                statuses=",".join(
+                    f"{key[7:]}={value}"
+                    for key, value in sorted(metrics.items())
+                    if key.startswith("status_")
+                ),
+                blocked=bool(blocked),
+            )
+            return {
+                "platform": self.platform,
+                "new": len(new_cards),
+                "persisted": len(successes),
+                "pending": len(state["pending"]),
+                "requests": metrics["requests"],
+                "blocked_until": state.get("blocked_until") or 0.0,
+            }
+
+        except OriginBlocked as exc:
+            state["blocked_until"] = current + exc.retry_after
+            state["blocked_reason"] = f"{exc.reason} (HTTP {exc.status})"
+            state["last_cycle_at"] = current
+            state["last_error"] = state["blocked_reason"]
+            atomic_write_json(self.state_file, state)
+            self._log(
+                "origin_paused",
+                status=exc.status,
+                reason=exc.reason,
+                retry_after_s=_format_seconds(exc.retry_after),
+            )
+            return {
+                "platform": self.platform,
+                "request_error": state["blocked_reason"],
+                "requests": metrics["requests"],
+                "blocked_until": state["blocked_until"],
+            }
+
+        except Exception as exc:
+            self._log(
+                "cycle_failed",
+                error=f"{type(exc).__name__}: {exc}",
+                requests=metrics["requests"],
+            )
+            raise
+
+        finally:
+            if close_client:
+                try:
+                    await client.aclose()
+                except Exception as exc:
+                    self._log("client_close_failed", error=type(exc).__name__)

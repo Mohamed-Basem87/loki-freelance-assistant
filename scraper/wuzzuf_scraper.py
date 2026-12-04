@@ -3,7 +3,6 @@ import asyncio
 import json
 import re
 from math import ceil
-from pathlib import Path
 from urllib.parse import quote
 
 from scrapling.fetchers import FetcherSession
@@ -15,7 +14,7 @@ try:
         clean_text, deduplicate_jobs, extract_jsonld_jobposting,
         fetch_detail_with_backoff,
         filter_before_details, get_attr, run_platform_pipeline,
-        strip_html_tags,
+        scraper_data_file, strip_html_tags,
     )
 except ImportError:  # direct execution: python scraper/wuzzuf_scraper.py
     from common import (
@@ -23,7 +22,7 @@ except ImportError:  # direct execution: python scraper/wuzzuf_scraper.py
         absolute_url, canonical_url,
         clean_text, deduplicate_jobs, extract_jsonld_jobposting,
         fetch_detail_with_backoff, filter_before_details, get_attr,
-        run_platform_pipeline, strip_html_tags,
+        run_platform_pipeline, scraper_data_file, strip_html_tags,
     )
 
 WUZZUF_PER_PAGE = 15
@@ -33,8 +32,8 @@ WUZZUF_DETAIL_CONCURRENCY = 20
 WUZZUF_BASE = "https://wuzzuf.net"
 LOCATION = "Egypt"
 KEYWORD = None
-OUTPUT_FILE = Path(__file__).resolve().with_name("wuzzuf_jobs.json")
-SEEN_STATE_FILE = Path(__file__).resolve().with_name("wuzzuf_seen_jobs_state.json")
+OUTPUT_FILE = scraper_data_file("wuzzuf_jobs.json")
+SEEN_STATE_FILE = scraper_data_file("wuzzuf_seen_jobs_state.json")
 
 def extract_wuzzuf_embedded_state(response):
     """

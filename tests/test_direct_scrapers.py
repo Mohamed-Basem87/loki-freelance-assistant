@@ -1,0 +1,460 @@
+"""Tests for independent direct marketplace scrapers.
+
+All HTTP is faked and clocks/sleeps are injected, so these tests never touch
+a live marketplace or wait on real rate limits.
+"""
+import asyncio
+import json
+from pathlib import Path
+
+import pytest
+
+from scraper.direct_common import (
+    DirectResponse,
+    DirectScraper,
+    HttpStatusError,
+    atomic_write_json,
+    load_state,
+    parse_retry_after,
+)
+
+
+def _html(body, status=200, headers=None, url=""):
+    return DirectResponse(status, url=url, text=body, headers=headers)
+
+
+class FakeFetcher:
+    """Callable HTTP fake with a recorded request log."""
+
+    def __init__(self, handler):
+        self.handler = handler
+        self.calls = []
+
+    async def __call__(self, url):
+        self.calls.append(url)
+        result = self.handler(url)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+
+class SleepRecorder:
+    def __init__(self):
+        self.calls = []
+
+    async def __call__(self, delay):
+        self.calls.append(delay)
+
+
+def _listing_scraper(tmp_path, *, inline=True, **overrides):
+    def parse_listing(response):
+        return [
+            {
+                "id": str(item),
+                "title": f"Job {item}",
+                "url": f"https://example.invalid/project/{item}",
+                "detail_url": f"https://example.invalid/project/{item}",
+            }
+            for item in response.json()
+        ]
+
+    def parse_detail(card, response):
+        return {"description": f"Description for {card['id']}"}
+
+    settings = dict(
+        platform="Example",
+        source_id="example",
+        output_file=tmp_path / "example_jobs.json",
+        state_file=tmp_path / "example_state.json",
+        listing_url=lambda page: f"https://example.invalid/list?page={page}",
+        parse_listing=parse_listing,
+        parse_detail=parse_detail,
+        inline_details=inline,
+        detail_pacing=0,
+        max_details_per_cycle=10,
+        request_budget_per_cycle=20,
+    )
+    settings.update(overrides)
+    return DirectScraper(**settings)
+
+
+def _page_listing(pages):
+    def handler(url):
+        if "/list?page=" not in url:
+            return _html("", status=404)
+        page = int(url.rsplit("=", 1)[1])
+        return _html(json.dumps(pages.get(page, [])))
+
+    return handler
+
+
+# ---------------------------------------------------------------------------
+# Parsing
+# ---------------------------------------------------------------------------
+
+
+def test_mostaql_listing_and_detail_parsing():
+    from scraper.mostaql_scraper import parse_detail, parse_listing
+
+    listing = _html(
+        """
+        <div class="project-row">
+          <h2><a href="/project/123-build-an-api">Build an API</a></h2>
+          <ul class="project__meta"><li><bdi>Acme Co</bdi></li></ul>
+          <time datetime="2026-01-02">2 Jan</time>
+          <p class="project__brief">Short brief</p>
+        </div>
+        """
+    )
+    cards = parse_listing(listing)
+    assert cards == [
+        {
+            "id": "123",
+            "title": "Build an API",
+            "company": "Acme Co",
+            "url": "https://mostaql.com/project/123",
+            "detail_url": "https://mostaql.com/project/123-build-an-api",
+            "preview": "Short brief",
+            "posted": "2026-01-02",
+        }
+    ]
+
+    parsed = parse_detail(
+        cards[0],
+        _html('<div class="carda__content"><p>Full <b>description</b></p></div>'),
+    )
+    assert parsed["description"] == "Full description"
+
+
+def test_kafiil_listing_and_detail_parsing():
+    from scraper.kafiil_scraper import parse_detail, parse_listing
+
+    listing = _html(
+        """
+        <div class="project-box">
+          <a class="name" href="/project/456-website">
+            <span class="tag">مفتوح</span> Build a website
+          </a>
+          <a class="text user" href="/u/client">Client Name</a>
+          <p class="price">$100</p>
+          <p class="info-content">Preview text</p>
+          <div class="down"><span class="text">منذ 5 دقائق</span></div>
+        </div>
+        """
+    )
+    cards = parse_listing(listing)
+    assert len(cards) == 1
+    assert cards[0]["id"] == "456"
+    assert cards[0]["title"] == "Build a website"
+    assert cards[0]["company"] == "Client Name"
+    assert cards[0]["url"] == "https://kafiil.com/project/456"
+    assert cards[0]["detail_url"] == "https://kafiil.com/project/456-website"
+    assert cards[0]["price"] == "$100"
+    assert cards[0]["posted"] == "منذ 5 دقائق"
+
+    parsed = parse_detail(
+        cards[0],
+        _html(
+            """
+            <div class="block">
+              <div class="block-head"><div class="title">تفاصيل المشروع</div></div>
+              <div class="has-padding"><p>Need a full website.</p></div>
+            </div>
+            """
+        ),
+    )
+    assert parsed["description"] == "Need a full website."
+
+
+def test_nafezly_tolerates_jsonld_newlines_and_keeps_listing_company():
+    from scraper.nafezly_scraper import parse_detail, parse_listing
+
+    listing = _html(
+        """
+        <div class="project-box">
+          <a href="/project/789-design">Design a logo</a>
+          <a class="js-profile-app-gate" href="/profile/1">Real Client</a>
+          <h3>Logo preview</h3>
+          <span>منذ ساعة</span>
+        </div>
+        """
+    )
+    cards = parse_listing(listing)
+    assert len(cards) == 1
+    assert cards[0]["id"] == "789"
+    assert cards[0]["title"] == "Design a logo"
+    assert cards[0]["company"] == "Real Client"
+    assert cards[0]["posted"] == "منذ ساعة"
+
+    detail = _html(
+        '<script type="application/ld+json">'
+        '{"@context":"https://schema.org","@type":"JobPosting",'
+        '"title":"Logo Designer","description":"Line one\nLine two",'
+        '"hiringOrganization":{"name":"Nafezly"}}'
+        "</script>"
+    )
+    parsed = parse_detail(cards[0], detail)
+    assert parsed["title"] == "Logo Designer"
+    assert parsed["company"] == "Real Client"
+    assert parsed["description"] == "Line one Line two"
+
+
+def test_freelancer_api_parsing_uses_inline_description():
+    from scraper.freelancer_scraper import build_listing_url, parse_detail, parse_listing
+
+    body = {
+        "result": {
+            "projects": [
+                {
+                    "id": 42,
+                    "title": "Data pipeline",
+                    "seo_url": "data-pipeline/42",
+                    "description": "<p>Full description</p>",
+                    "preview_description": "Preview",
+                    "submitdate": 1700000000,
+                    "bid_stats": {"bid_count": 3},
+                    "budget": {"minimum": 100.0},
+                }
+            ]
+        }
+    }
+    cards = parse_listing(_html(json.dumps(body)))
+    assert cards[0]["id"] == "42"
+    assert cards[0]["url"] == "https://www.freelancer.com/projects/data-pipeline/42"
+    assert cards[0]["description"] == "Full description"
+    assert parse_detail(cards[0], None)["description"] == "Full description"
+
+    assert "offset=50" in build_listing_url(2)
+    assert "full_description=true" in build_listing_url(1)
+
+
+# ---------------------------------------------------------------------------
+# Discovery, cursors, pending queue
+# ---------------------------------------------------------------------------
+
+
+def test_discovery_is_bounded_to_forward_pages(tmp_path):
+    scraper = _listing_scraper(
+        tmp_path,
+        max_forward_pages=2,
+        max_catchup_pages=0,
+    )
+    fetcher = FakeFetcher(_page_listing({1: [1], 2: [2], 3: [3]}))
+
+    result = asyncio.run(
+        scraper.run(fetcher=fetcher, now=lambda: 1000.0, sleep=SleepRecorder())
+    )
+
+    assert result["new"] == 2
+    assert result["persisted"] == 2
+    assert [url.rsplit("=", 1)[1] for url in fetcher.calls] == ["1", "2"]
+    snapshot = json.loads(Path(scraper.output_file).read_text(encoding="utf-8"))
+    assert [record["url"] for record in snapshot] == [
+        "https://example.invalid/project/1",
+        "https://example.invalid/project/2",
+    ]
+    state = load_state(scraper.state_file, "Example")
+    assert state["seen"] == ["1", "2"]
+
+
+def test_catchup_runs_even_when_page_one_has_no_new_cards(tmp_path):
+    scraper = _listing_scraper(
+        tmp_path,
+        max_forward_pages=2,
+        max_catchup_pages=1,
+        catchup_interval_seconds=600,
+    )
+    atomic_write_json(
+        scraper.state_file,
+        {
+            "seen": ["1", "2"],
+            "pending": [],
+            "catchup_page": 3,
+            "last_catchup_at": 0.0,
+        },
+    )
+    fetcher = FakeFetcher(_page_listing({1: [1], 2: [2], 3: [3]}))
+
+    result = asyncio.run(
+        scraper.run(fetcher=fetcher, now=lambda: 1000.0, sleep=SleepRecorder())
+    )
+
+    assert result["persisted"] == 1
+    assert fetcher.calls[-1].endswith("page=3")
+    state = load_state(scraper.state_file, "Example")
+    assert state["seen"] == ["1", "2", "3"]
+    assert state["catchup_page"] == 4
+
+
+def test_snapshot_failure_does_not_advance_seen_or_cursor(tmp_path):
+    scraper = _listing_scraper(tmp_path, max_catchup_pages=0)
+    fetcher = FakeFetcher(_page_listing({1: [1]}))
+
+    def fail_snapshot(_successes):
+        raise OSError("disk full")
+
+    scraper._merge_snapshot = fail_snapshot
+    with pytest.raises(OSError, match="disk full"):
+        asyncio.run(
+            scraper.run(fetcher=fetcher, now=lambda: 1000.0, sleep=SleepRecorder())
+        )
+
+    assert not Path(scraper.output_file).exists()
+    state = load_state(scraper.state_file, "Example")
+    assert state["seen"] == []
+    assert state["pending"] == []
+
+    # A later successful run rediscovers and persists the same job.
+    del scraper._merge_snapshot
+    result = asyncio.run(
+        scraper.run(fetcher=fetcher, now=lambda: 1060.0, sleep=SleepRecorder())
+    )
+    assert result["persisted"] == 1
+    assert load_state(scraper.state_file, "Example")["seen"] == ["1"]
+
+
+def test_failed_detail_stays_pending_and_is_retried(tmp_path):
+    scraper = _listing_scraper(
+        tmp_path, inline=False, max_catchup_pages=0, max_details_per_cycle=5
+    )
+    mode = {"detail_ok": False}
+
+    def handler(url):
+        if "/list?page=" in url:
+            return _html(json.dumps([1]))
+        if mode["detail_ok"]:
+            return _html("<p>ok</p>")
+        return _html("upstream error", status=500)
+
+    fetcher = FakeFetcher(handler)
+    sleeps = SleepRecorder()
+
+    first = asyncio.run(scraper.run(fetcher=fetcher, now=lambda: 1000.0, sleep=sleeps))
+    assert first["persisted"] == 0
+    state = load_state(scraper.state_file, "Example")
+    assert state["seen"] == []
+    assert [item["id"] for item in state["pending"]] == ["1"]
+    assert not Path(scraper.output_file).exists()
+    assert sleeps.calls, "transient detail failures should back off before giving up"
+
+    mode["detail_ok"] = True
+    second = asyncio.run(
+        scraper.run(fetcher=fetcher, now=lambda: 1060.0, sleep=SleepRecorder())
+    )
+    assert second["persisted"] == 1
+    state = load_state(scraper.state_file, "Example")
+    assert state["seen"] == ["1"]
+    assert state["pending"] == []
+
+
+def test_pending_overflow_keeps_oldest_and_holds_catchup_cursor(tmp_path):
+    scraper = _listing_scraper(
+        tmp_path,
+        max_pending=1,
+        max_details_per_cycle=0,
+        max_catchup_pages=1,
+        catchup_interval_seconds=600,
+    )
+    atomic_write_json(
+        scraper.state_file,
+        {
+            "seen": [],
+            "pending": [
+                {
+                    "id": "old",
+                    "title": "Old",
+                    "url": "https://example.invalid/project/old",
+                    "first_seen_at": 1.0,
+                    "attempts": 1,
+                }
+            ],
+            "catchup_page": 5,
+            "last_catchup_at": 0.0,
+        },
+    )
+    fetcher = FakeFetcher(_page_listing({1: [1, 2], 5: ["old"]}))
+
+    asyncio.run(scraper.run(fetcher=fetcher, now=lambda: 1000.0, sleep=SleepRecorder()))
+
+    state = load_state(scraper.state_file, "Example")
+    assert [item["id"] for item in state["pending"]] == ["old"]
+    # Dropped newest cards must not be marked seen.
+    assert state["seen"] == []
+    # The cursor must be held at this cycle's start page, not advanced.
+    assert state["catchup_page"] == 5
+    assert state["last_catchup_at"] == 0.0
+
+
+# ---------------------------------------------------------------------------
+# Rate limiting, retries, atomic writes
+# ---------------------------------------------------------------------------
+
+
+def test_retry_after_429_pauses_origin_and_skips_next_cycle(tmp_path):
+    scraper = _listing_scraper(tmp_path, max_catchup_pages=0)
+    mode = {"limited": True}
+
+    def handler(url):
+        if mode["limited"]:
+            return _html("", status=429, headers={"Retry-After": "120"})
+        return _html(json.dumps([1]))
+
+    fetcher = FakeFetcher(handler)
+    first = asyncio.run(
+        scraper.run(fetcher=fetcher, now=lambda: 1000.0, sleep=SleepRecorder())
+    )
+    assert first["blocked_until"] == 1120.0
+    state = load_state(scraper.state_file, "Example")
+    assert state["blocked_until"] == 1120.0
+    assert "rate-limited" in state["blocked_reason"]
+
+    calls_after_pause = len(fetcher.calls)
+    mode["limited"] = False
+    paused = asyncio.run(
+        scraper.run(fetcher=fetcher, now=lambda: 1050.0, sleep=SleepRecorder())
+    )
+    assert paused["skipped"] is True
+    assert len(fetcher.calls) == calls_after_pause
+
+    resumed = asyncio.run(
+        scraper.run(fetcher=fetcher, now=lambda: 1200.0, sleep=SleepRecorder())
+    )
+    assert resumed["persisted"] == 1
+
+
+def test_transient_transport_error_is_retried_with_backoff(tmp_path):
+    scraper = _listing_scraper(
+        tmp_path, max_catchup_pages=0, max_forward_pages=1
+    )
+    attempts = {"count": 0}
+
+    def handler(url):
+        attempts["count"] += 1
+        if attempts["count"] == 1:
+            return ConnectionError("network down")
+        return _html(json.dumps([1]))
+
+    sleeps = SleepRecorder()
+    result = asyncio.run(
+        scraper.run(fetcher=FakeFetcher(handler), now=lambda: 1000.0, sleep=sleeps)
+    )
+    assert result["persisted"] == 1
+    assert result["requests"] == 2
+    assert len(sleeps.calls) == 1 and sleeps.calls[0] > 0
+
+
+def test_parse_retry_after_accepts_seconds_and_http_dates():
+    assert parse_retry_after("120", 0) == 120
+    assert parse_retry_after("Wed, 21 Oct 2015 07:28:00 GMT", 1445412400) == 80
+    assert parse_retry_after("not-a-date", 0) is None
+
+
+def test_atomic_write_leaves_previous_file_untouched_on_failure(tmp_path):
+    target = tmp_path / "snapshot.json"
+    target.write_text('[{"url": "old"}]', encoding="utf-8")
+
+    with pytest.raises(TypeError):
+        atomic_write_json(target, {"not-json": object()})
+
+    assert json.loads(target.read_text(encoding="utf-8")) == [{"url": "old"}]
+    assert list(tmp_path.glob(".*.tmp")) == []

@@ -27,6 +27,10 @@ scraper/seen_jobs_state.json
 scraper/linkedin_seen_jobs_state.json
 scraper/wuzzuf_seen_jobs_state.json
 
+# Scraper snapshots and durable cursor/seen state. Lives under the
+# persisted database/ mount so container recreation does not lose it.
+database/scraper/
+
 # Python cache
 __pycache__/
 *.py[cod]

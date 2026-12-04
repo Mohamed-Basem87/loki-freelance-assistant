@@ -42,11 +42,11 @@ def test_source_normalization_preserves_single_identity():
 def test_job_sources_env_selector_is_authoritative(monkeypatch):
     import importlib
     import app.infra.runtime_config as rc
-    monkeypatch.setenv("JOB_SOURCES", "freehub")
+    monkeypatch.setenv("JOB_SOURCES", "mostaql")
     reloaded = importlib.reload(rc)
     try:
-        assert tuple(cfg.id for cfg in reloaded.JOB_SOURCES) == ("freehub",)
-        assert active_ids() == ("freehub",)
+        assert tuple(cfg.id for cfg in reloaded.JOB_SOURCES) == ("mostaql",)
+        assert active_ids() == ("mostaql",)
     finally:
         monkeypatch.delenv("JOB_SOURCES", raising=False)
         importlib.reload(rc)
@@ -65,6 +65,16 @@ def test_job_sources_env_selector_rejects_unknown_source(monkeypatch):
 def test_freehub_adapter_id_is_not_an_upstream_source():
     from app.infra.runtime_config import SOURCES
     assert "freehub" not in {profile.id for profile in SOURCES}
+
+
+def test_disabled_legacy_freehub_is_not_an_active_job_source():
+    from app.infra.runtime_config import JOB_SOURCES
+
+    active = active_ids()
+    assert "freehub" not in active
+    assert {"mostaql", "kafiil", "freelancer", "nafezly"} <= set(active)
+    freehub = next(cfg for cfg in JOB_SOURCES if cfg.id == "freehub")
+    assert freehub.enabled is False
 
 
 def test_channel_source_profile_is_not_polled_as_a_freehub_source():

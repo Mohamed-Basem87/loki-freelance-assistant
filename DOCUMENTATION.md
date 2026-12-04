@@ -26,8 +26,8 @@ delivery itself is deliberately **not** part of this process any more.
 3.  [Data Flow](#3-data-flow)
 4.  [Source Ingestion](#4-source-ingestion)
 5.  [Telegram Ingestion and Recovery](#5-telegram-ingestion-and-recovery)
-6.  [FreeHub Ingestion and Recovery](#6-freehub-ingestion-and-recovery)
-7.  [LinkedIn and Wuzzuf Scraper](#7-linkedin-and-wuzzuf-scraper)
+6.  [FreeHub Legacy Ingestion and Decommission Path](#6-freehub-legacy-ingestion-and-decommission-path)
+7.  [Direct Marketplace and Legacy Scrapers](#7-direct-marketplace-and-legacy-scrapers)
 8.  [Parsing, Normalization, and Identity](#8-parsing-normalization-and-identity)
 9.  [Classification Architecture](#9-classification-architecture)
 10. [LLM Subsystem](#10-llm-subsystem)
@@ -139,11 +139,12 @@ Application startup (app.bot.run)
       +--------------> Telegram worker ---------+
       |                (TelegramChannelWorker)  |
       |                                          |
-      +--------------> FreeHub source worker ----+
+      +--------------> Direct source workers ---+
+      |                (mostaql/kafiil/          |
+      |                 freelancer/nafezly)      |
       |                                          |
-      +--------------> LinkedIn source worker ---+
-      |                                          |
-      +--------------> Wuzzuf source worker -----+
+      +--------------> Legacy source workers ---+
+      |                (linkedin/wuzzuf)         |
       |                                          |
       +--------------> Scraper scheduler -------+  (only when a
       |                                          |   scraper_file source
@@ -181,11 +182,12 @@ shutdown hooks run exactly once.
                                       recovery, bounded reconnect
 
   Source workers                      Generic poll loop per configured
-  (freehub/linkedin/wuzzuf)           `JobSource`; parse -> `process_job()`
+  (mostaql/kafiil/freelancer/         `JobSource`; parse -> `process_job()`
+  nafezly/linkedin/wuzzuf)            (one independent source each)
 
-  Scraper scheduler                   Runs the in-image LinkedIn/Wuzzuf
-                                      scraper as a subprocess and keeps
-                                      the JSON snapshot fresh
+  Scraper scheduler                   Runs the in-image scraper launcher
+                                      as a subprocess and keeps every
+                                      platform JSON snapshot fresh
 
   Classification retry worker         Retries durably `Pending`
                                       classifications
@@ -274,7 +276,8 @@ Job recovery      Guard/decision recovery
  retry)            do_not_notify)
 
 Telegram watermarks
-FreeHub seen state
+FreeHub seen state (legacy)
+Per-platform scraper cursors
 Cross-source identity claims
           |
           v
@@ -292,8 +295,9 @@ job database.
 
 # 4. Source Ingestion
 
-Loki currently supports four ingestion families (Telegram, FreeHub,
-LinkedIn/Wuzzuf scraper snapshots, and WhatsApp via Neonize):
+Loki currently supports four ingestion families (Telegram, direct
+marketplace scrapers, legacy LinkedIn/Wuzzuf scraper snapshots, and WhatsApp
+via Neonize). FreeHub is retained only as a disabled legacy adapter.
 
 ``` text
 Telegram channels
@@ -307,11 +311,19 @@ Telegram adapter
 Common job model <----------+
       ^                     |
       |                     |
-FreeHub adapter             |
+Direct marketplaces        |
+(Mostaql/Kafiil/           |
+ Freelancer/Nafezly)       |
       |                     |
-      +---------------------+
+      v                     |
+In-container direct        |
+scraper -> per-site JSON   |
+snapshot                   |
+      |                     |
+      v                     |
+Per-site file adapter -----+
 
-LinkedIn / Wuzzuf
+Legacy LinkedIn / Wuzzuf
       |
       v
 In-container scraper -> JSON snapshot
@@ -332,10 +344,19 @@ classification and notification logic.
 
 -   **Telegram:** event-driven live ingestion plus durable startup
     recovery.
--   **FreeHub:** HTTP polling with persisted seen state and bounded
-    recovery. Upstream platforms: Kafiil, Freelancer, Mostaql, Nafezly.
--   **LinkedIn/Wuzzuf:** an in-container scraper process producing a
-    curated JSON snapshot that file-backed adapters poll.
+-   **Direct marketplaces (Mostaql, Kafiil, Freelancer, Nafezly):** each
+    platform has its own scraper module, settings, snapshot, durable
+    cursor/pending state, and `JobSource` adapter. Mostaql/Kafiil/Nafezly
+    use public HTML listings and detail pages; Freelancer uses its
+    documented public projects API. No platform depends on FreeHub and no
+    one platform's failure stops another.
+-   **LinkedIn/Wuzzuf (legacy cadence):** separate in-container scrapers
+    producing curated JSON snapshots that file-backed adapters poll every
+    300 seconds.
+-   **FreeHub (legacy, disabled by default):** HTTP polling with persisted
+    seen state and bounded recovery. The code and config entry remain for
+    rollback, but `config/project.json` sets `enabled: false`. See section
+    6 for the decommission path.
 -   **WhatsApp groups/chats (Neonize):** a dedicated live worker
     (`NeonizeChannelWorker`) driving the Neonize SDK: QR login on first
     run, joined-group discovery logged at connect time, bounded reconnect
@@ -364,6 +385,30 @@ Sources are configured in `config/project.json` under `job_sources` and
 selected/overridden in the environment (`JOB_SOURCES`, `FREEHUB_SOURCES`,
 `JOB_SOURCE_<ID>_POLL_INTERVAL`, `JOB_SOURCE_<ID>_ENABLED`). A job source
 runs only when it is both `enabled` and present in `ENABLED_WORKERS`.
+
+The direct sources use these independent snapshot paths:
+
+``` text
+database/scraper/mostaql_jobs.json
+database/scraper/kafiil_jobs.json
+database/scraper/freelancer_jobs.json
+database/scraper/nafezly_jobs.json
+database/scraper/linkedin_jobs.json
+database/scraper/wuzzuf_jobs.json
+```
+
+Each has its own runtime state file
+(`database/scraper/<platform>_seen_jobs_state.json`) and the launcher
+records per-platform attempt times in
+`database/scraper/scraper_launcher_state.json`. All are runtime artifacts
+and are gitignored. They live under `database/` because that is the
+persisted runtime-data mount (`/app/database` in the container), so
+snapshots, cursors, pending queues, and origin pauses survive container
+recreation. Set `SCRAPER_DATA_DIR` to an absolute path (or a path relative
+to the project root) to relocate this directory; the scraper and the
+file-backed job sources resolve the same override, so the baseline relative
+`file_path` values keep working. Explicit absolute `file_path` values are
+always honored as written.
 
 The top-level `sources` entries are source profiles; entries with
 `freehub_source: false` remain available for source-label resolution but
@@ -521,9 +566,14 @@ on which history batches the SDK emits; this is not a completeness guarantee.
 
 ------------------------------------------------------------------------
 
-# 6. FreeHub Ingestion and Recovery
+# 6. FreeHub Legacy Ingestion and Decommission Path
 
-FreeHub is accessed over HTTP by design.
+FreeHub is retained only for rollback. The direct Mostaql, Kafiil,
+Freelancer, and Nafezly scrapers are now the active ingestion path, and
+`config/project.json` sets the FreeHub job source to `enabled: false`. The
+adapter, API client, recovery helper, runtime settings, and tests remain
+intact so a deployment can be reverted by flipping that flag; they are not
+loaded while the source is disabled.
 
 The worker polls the configured endpoint, converts projects into Loki's
 common job model, and sends them through the same downstream pipeline as
@@ -597,41 +647,159 @@ bounded backfill, not a mathematical guarantee of historical
 completeness. Durable project identity/deduplication is the real
 protection.
 
+## 6.3 Decommission path
+
+FreeHub is **not** deleted as part of the direct-source rollout. After the
+direct platforms have run in production long enough to prove stability:
+
+1.  Confirm each direct snapshot is advancing, each source worker is
+    healthy, and no platform has unexplained cursor growth or gaps.
+2.  Compare recent FreeHub output with direct output for the same platform
+    IDs to confirm identity/dedup behavior and notification coverage.
+3.  Record the decision and obtain explicit owner approval to remove the
+    legacy path.
+4.  Only then remove the `freehub` job-source entry, the FreeHub adapter
+    and recovery modules, FreeHub-only runtime fields/tests, and the
+    corresponding documentation. Do not delete shared state or history
+    that the direct sources still use.
+
+Until that approval, leave the disabled entry in place. It documents the
+rollback path and keeps configuration validation honest.
+
 ------------------------------------------------------------------------
 
-# 7. LinkedIn and Wuzzuf Scraper
+# 7. Direct Marketplace and Legacy Scrapers
 
-LinkedIn and Wuzzuf have separate scrapers shipped **inside the image**
-(`scraper/linkedin_scraper.py` and `scraper/wuzzuf_scraper.py`). The small
-`scraper/scraper.py` launcher runs both independently in parallel. There is
-no host-side cron or host script: `app.wiring.scraper_scheduler` runs the
-launcher as a subprocess on the same cadence the file adapters poll their
-separate snapshots.
+Four marketplaces run as independent direct sources: Mostaql, Kafiil,
+Freelancer, and Nafezly. LinkedIn and Wuzzuf keep their original scraper
+and 300-second cadence. The small `scraper/scraper.py` launcher schedules
+all six in one subprocess cycle; one platform failing is reported but does
+not stop the others. There is no host-side cron: `app.wiring.scraper_scheduler`
+runs the launcher inside the image.
 
 ``` text
-scraper_scheduler worker
+scraper_scheduler worker (60s)
       |
       v
 Launch scraper subprocess (scraper/scraper.py)
       |
-      +-----+------+
-      v            v
-LinkedIn         Wuzzuf
-scraper          scraper
-      |            |
-      v            v
-linkedin_jobs  wuzzuf_jobs
-.json          .json
-      |            |
-LinkedInFile   WuzzufFile
-JobSource      JobSource
-      |            |
-      +-----+------+
-            v
-    Shared Job Pipeline
+      +------+--------+----------+---------+-----------+-----------+
+      v      v        v          v         v           v
+  Mostaql  Kafiil  Freelancer  Nafezly   LinkedIn     Wuzzuf
+   direct   direct   direct     direct   (300s gate) (300s gate)
+      |      |        |          |         |           |
+      v      v        v          v         v           v
+  mostaql kafiil freelancer nafezly  linkedin    wuzzuf
+  _jobs   _jobs    _jobs      _jobs    _jobs       _jobs
+   .json   .json    .json      .json    .json       .json
+      |      |        |          |         |           |
+      +------+--------+----------+---------+-----------+
+                             |
+                    One file JobSource per platform
+                             |
+                             v
+                    Shared Job Pipeline
 ```
 
-Why a subprocess rather than an import:
+Each platform module owns only its URLs and parsers
+(`scraper/mostaql_scraper.py`, `kafiil_scraper.py`,
+`freelancer_scraper.py`, `nafezly_scraper.py`). The bounded discovery
+engine, durable pending queue, request budgets, retries, `Retry-After`
+handling, and atomic writes live in `scraper/direct_common.py`. LinkedIn
+and Wuzzuf remain independent modules on their original pipeline.
+
+## 7.1 Per-platform sources and request bounds
+
+| Platform | Discovery | Details | Identity | Per-cycle bounds |
+| --- | --- | --- | --- | --- |
+| Mostaql | `mostaql.com/projects?page=N`, 25 cards/page | HTML detail, description from `.carda__content` | numeric project id | 25 requests, 10 details, 2 listing pages, 1 catch-up page/10 min |
+| Kafiil | `kafiil.com/projects?page=N`, 10 cards/page | HTML detail, `تفاصيل المشروع` block | numeric project id | 25 requests, 10 details, 2 listing pages, 1 catch-up page/10 min |
+| Freelancer | documented public API `api/projects/0.1/projects/active/` | inline `description` (`full_description=true`) | API numeric id | 10 requests, up to 100 inline details, 2 listing pages, 1 catch-up page/10 min |
+| Nafezly | `nafezly.com/projects?page=N`, 20 cards/page | tolerant JSON-LD `JobPosting` | numeric project id | 25 requests, 10 details, 2 listing pages, 1 catch-up page/10 min |
+| LinkedIn | existing scraper | existing detail extraction | existing URL | unchanged (300s cadence) |
+| Wuzzuf | existing scraper | existing detail extraction | existing URL | unchanged (300s cadence) |
+
+The four direct platforms are scheduled every 60 seconds. A cycle always
+fetches listing page 1, may fetch one more newer page when page 1 contains
+new cards, and fetches at most one older catch-up page every 10 minutes.
+The request budget is a hard per-cycle cap shared by listing and detail
+requests; when it is exhausted, remaining work stays pending for the next
+cycle.
+
+Conservative request estimates per platform:
+
+-   HTML platforms (Mostaql/Kafiil/Nafezly): typically 1-3 listing
+    requests plus up to 10 paced detail requests per cycle; at 1,440
+    cycles/day that is roughly 1,500-17,000 requests/day depending on
+    novelty, with a hard ceiling of 36,000/day (25 x 1,440).
+-   Freelancer: typically 1-3 listing requests per cycle and no detail
+    requests, roughly 1,500-4,300/day, with a hard ceiling of 14,400/day
+    (10 x 1,440).
+-   LinkedIn/Wuzzuf: unchanged 300-second cadence (288 cycles/day each).
+
+These are deliberately conservative defaults, not throughput targets.
+Tune them only with measured need, and reduce them when a site asks for
+less traffic.
+
+## 7.2 Incremental discovery, cursors, and recovery
+
+Discovery is newest-first but bounded. A durable per-platform state file
+tracks:
+
+-   `seen`: project ids already persisted, so a card is not refetched on
+    every poll;
+-   `pending`: discovered cards whose detail fetch/parse failed or was
+    budget-limited, retried before newer work;
+-   `catchup_page` and `last_catchup_at`: a slow independent sweep over
+    older listing pages so a gap from downtime is eventually revisited;
+-   `blocked_until` / `blocked_reason`: an origin-wide pause set by
+    `429`/`403` or a documented `Retry-After`;
+-   `last_success_at`, `last_cycle_at`, and `last_error`: operator
+    diagnostics.
+
+The snapshot is written first. Only after that write succeeds are the
+corresponding ids added to `seen` and the cursor/state persisted. If the
+snapshot write fails, no progress is recorded, so the same jobs are
+rediscovered. A capped pending queue keeps the oldest entries and does not
+mark dropped newest cards as seen; the catch-up cursor is rewound/held so
+the gap is retried instead of skipped. On restart the pending queue and
+cursor are resumed from disk; there is no full-history crawl.
+
+All snapshots, state files, and the launcher timestamp file live under
+`database/scraper/` (override with `SCRAPER_DATA_DIR`). In the container
+`database/` is the persisted `/app/database` bind mount, while the code
+directory `/app/scraper` is not persisted. Do not bind-mount the host
+`scraper/` directory over the image's scraper code just to keep runtime
+state; point `SCRAPER_DATA_DIR` at a persisted location instead. The
+file-backed job sources apply the same override to the baseline relative
+paths so writers and readers stay aligned.
+
+## 7.3 Politeness, rate limits, and robots
+
+-   Only public listing/detail pages and Freelancer's documented public
+    API are used. Mostaql `/search*` and `/ajax/` are not requested;
+    Freelancer's disallowed `/jobs/?*` and `/projects/browse.php*` paths
+    are not requested; Kafiil authentication/non-content paths are not
+    requested; Nafezly's robots policy allows the used paths.
+-   Requests are paced (default 1.0s between detail requests) with
+    concurrency 1 per HTML platform, and each cycle has a hard budget.
+-   Transient failures get a bounded exponential backoff with jitter.
+    `Retry-After` is honored and capped, and `429`/`403` pause the whole
+    origin for the indicated (or conservative default) interval.
+-   There is no CAPTCHA solving, access-control bypass, proxy/IP
+    rotation, or other evasion. If a site refuses or rate-limits the
+    client, processing pauses and the condition is logged; it is not
+    worked around. An IP-level block cannot be prevented by this code.
+
+## 7.4 Per-platform logging
+
+Every cycle logs the platform name, start/end timing, request and listing
+page counts, status-code counts, retry/backoff delays, pause events,
+discovered vs. persisted jobs, detail failures, pending backlog, catch-up
+cursor and age, last-success age, and snapshot size. Response bodies,
+headers, credentials, and other sensitive payloads are never logged.
+
+## 7.5 Why a subprocess rather than an import
 
 -   The scraper drives `scrapling`/`curl_cffi` and runs its own event
     loop; isolating it keeps its network work out of the app's loop and
@@ -641,12 +809,13 @@ Why a subprocess rather than an import:
     if only `requirements.txt` is installed.
 
 The scraper is intentionally curated around detail extraction rather
-than treating a search-result card as a complete job. LinkedIn guest
-search is restricted to the newest postings (newest-first, last 24h) and
-only head-slices detail fetches; a Wuzzuf description can legitimately
-reach the scraper's 200K-char cap.
+than treating a listing card as a complete job. Mostaql, Kafiil, and
+Nafezly fetch each project's detail page; Freelancer uses the API's inline
+full description. LinkedIn guest search is restricted to the newest
+postings (newest-first, last 24h) and only head-slices detail fetches; a
+Wuzzuf description can legitimately reach the scraper's 200K-char cap.
 
-## Scheduler health
+## 7.6 Scheduler health
 
 A scraper subprocess can fail while its parent loop remains alive. The
 scheduler therefore tracks consecutive failed runs.
@@ -1445,7 +1614,9 @@ postgres:16-alpine        loki container
 -   `DATABASE_URL` is overridden inside compose to the internal
     `postgres:5432`.
 -   `./sessions` (Telethon session) and `./database` (JSON state) are
-    bind-mounted for persistence.
+    bind-mounted for persistence. Per-platform scraper snapshots/state live
+    under `./scraper` and must also survive restarts if cursor continuity is
+    required.
 -   `scripts/migrate_postgres.py` is explicitly copied into the runtime
     image.
 -   The image ships two runtime modes; the default `CMD` (and compose's
@@ -1592,8 +1763,13 @@ classification / guard can select it
 ## 21.2 Known boundaries and follow-ups
 
 ``` text
--  FreeHub's 10-page bound is bounded backfill, not a completeness
-   guarantee under shifting pagination.
+-  Each direct marketplace crawls a bounded window per cycle (page 1 plus
+   at most one newer page, and one older catch-up page every 10 minutes);
+   this is incremental catch-up, not a full-history guarantee. Durable
+   project identity and the pending queue are the real completeness
+   protection.
+-  FreeHub remains as a disabled rollback path until the direct sources
+   are proven in production and removal is explicitly approved.
 -  Telegram recovery caps at 2,000 messages per pass; a CAPPED pass
    is not proof of catch-up.
 -  Neonize processes history batches delivered by `HistorySyncEv`, but it
@@ -1615,8 +1791,9 @@ classification / guard can select it
 ``` text
 SOURCES
 Telegram (event-driven)
-FreeHub (HTTP polling)
-LinkedIn/Wuzzuf (scraper snapshot)
+Mostaql/Kafiil/Freelancer/Nafezly (direct per-site snapshots)
+LinkedIn/Wuzzuf (legacy scraper snapshots)
+FreeHub (disabled rollback path)
         |
         v
 SHARED PIPELINE (process_job)
@@ -1642,8 +1819,9 @@ Node.js service** for user-facing delivery.
 
 -   **Runtime:** one structured-concurrency process (`TaskGroup`),
     independent source workers, retry sweeps, heartbeat, healthcheck.
--   **Sources:** Telegram (event-driven), FreeHub (HTTP, 4 platforms),
-    LinkedIn/Wuzzuf (in-image scraper subprocess).
+-   **Sources:** Telegram (event-driven), Mostaql/Kafiil/Freelancer/Nafezly
+    (independent direct scrapers, one snapshot each), LinkedIn/Wuzzuf
+    (in-image scraper subprocess at 300s), FreeHub (disabled rollback).
 -   **Classification:** 7 deterministic categories plus `full_stack`
     arbitration-only, with bounded LLM arbitration.
 -   **Guard:** fail-closed, durable terminal decisions, `full_stack`

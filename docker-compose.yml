@@ -38,8 +38,9 @@ services:
       # Reuse the locally-created Telegram session and dedup/read-state
       # instead of creating fresh ones inside the container
       # (sessions/telegram.session -> /app/sessions,
-      #  database/state.json -> /app/database). The audit log itself is
-      # in the `postgres` service now, not a bind-mounted file.
+      #  database/state.json -> /app/database). Scraper snapshots and
+      # durable cursors also live under database/scraper/. The audit log
+      # itself is in the `postgres` service now, not a bind-mounted file.
       - ./sessions:/app/sessions
       - ./database:/app/database
     # Guarded entry point (adds the Notification Guard on top of the

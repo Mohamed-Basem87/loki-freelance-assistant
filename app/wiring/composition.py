@@ -8,6 +8,7 @@ import asyncio
 import os
 import sys
 from functools import partial
+from pathlib import Path
 
 from app.adapters.repositories.postgres import PostgresRepository
 from app.adapters.state.json import JsonStateStore
@@ -33,9 +34,13 @@ from app.adapters.sources.neonize import (
     NeonizeEventSpool,
 )
 from app.adapters.sources.scraper_file import (
+    FreelancerFileJobSource,
+    KafiilFileJobSource,
     LinkedInFileJobSource,
-    WuzzufFileJobSource,
+    MostaqlFileJobSource,
+    NafezlyFileJobSource,
     ScraperFileClient,
+    WuzzufFileJobSource,
 )
 from app.infra.runtime_config import JOB_SOURCES
 import app.services.freehub as freehub_logic
@@ -108,6 +113,40 @@ class Runtime:
                     await result
             except Exception as exc:
                 print(f"[SHUTDOWN] shutdown hook failed (continuing): {exc}", file=sys.stderr)
+
+
+def _scraper_data_dir():
+    configured = os.environ.get("SCRAPER_DATA_DIR", "").strip()
+    if configured:
+        path = Path(configured).expanduser()
+        return path if path.is_absolute() else BASE_DIR / path
+    return BASE_DIR / "database" / "scraper"
+
+
+def _resolve_scraper_file_path(configured_path, platform):
+    """Resolve a file-source snapshot path consistently with the scraper.
+
+    The baseline config paths are relative and live under
+    ``database/scraper``. When ``SCRAPER_DATA_DIR`` relocates that directory,
+    retarget those paths too so the adapter reads exactly where the scraper
+    writes. Explicit absolute paths are always honored as-is.
+    """
+    default_dir = BASE_DIR / "database" / "scraper"
+    data_dir = _scraper_data_dir()
+    if not configured_path:
+        return str(data_dir / f"{platform.lower()}_jobs.json")
+    path = Path(configured_path)
+    if path.is_absolute():
+        return str(path)
+    resolved = BASE_DIR / path
+    if data_dir != default_dir:
+        try:
+            relative = resolved.relative_to(default_dir)
+        except ValueError:
+            pass
+        else:
+            resolved = data_dir / relative
+    return str(resolved)
 
 
 def compose():
@@ -203,12 +242,7 @@ def compose():
 
     def _scraper_file_factory(source_class, **overrides):
         file_path = overrides.pop("file_path", None)
-        if not file_path:
-            file_path = str(
-                BASE_DIR / "scraper" / f"{source_class.platform.lower()}_jobs.json"
-            )
-        elif not os.path.isabs(file_path):
-            file_path = str(BASE_DIR / file_path)
+        file_path = _resolve_scraper_file_path(file_path, source_class.platform)
         client = overrides.pop("client", None) or ScraperFileClient(
             file_path=file_path,
             platform=source_class.platform,
@@ -227,7 +261,14 @@ def compose():
             register_source_factory(_cfg.id, _freehub_factory)
         elif _adapter is TelegramChannelJobSource:
             register_source_factory(_cfg.id, _telegram_channels_factory)
-        elif _adapter in (LinkedInFileJobSource, WuzzufFileJobSource):
+        elif _adapter in (
+            LinkedInFileJobSource,
+            WuzzufFileJobSource,
+            MostaqlFileJobSource,
+            KafiilFileJobSource,
+            FreelancerFileJobSource,
+            NafezlyFileJobSource,
+        ):
             register_source_factory(
                 _cfg.id, partial(_scraper_file_factory, _adapter)
             )

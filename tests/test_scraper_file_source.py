@@ -10,8 +10,14 @@ in-process source_worker expects. No config or network is touched here
 import asyncio
 import json
 
+import pytest
+
 from app.adapters.sources.scraper_file import (
+    FreelancerFileJobSource,
+    KafiilFileJobSource,
     LinkedInFileJobSource,
+    MostaqlFileJobSource,
+    NafezlyFileJobSource,
     ScraperFileClient,
     WuzzufFileJobSource,
 )
@@ -136,6 +142,65 @@ def test_identity_source_matches_source_id():
     assert WuzzufFileJobSource(
         client=ScraperFileClient(file_path="unused.json", platform="Wuzzuf")
     ).identity_source == "wuzzuf"
+    for source_class, platform in (
+        (MostaqlFileJobSource, "Mostaql"),
+        (KafiilFileJobSource, "Kafiil"),
+        (FreelancerFileJobSource, "Freelancer"),
+        (NafezlyFileJobSource, "Nafezly"),
+    ):
+        source = source_class(
+            client=ScraperFileClient(file_path="unused.json", platform=platform)
+        )
+        assert source.identity_source == source.id
+        assert source.id == platform.lower()
+
+
+def test_direct_platform_adapter_delivers_through_source_worker(tmp_path):
+    from app.wiring.source_worker import SourceWorker
+
+    snap = _write_snapshot(
+        tmp_path / "mostaql_jobs.json",
+        [
+            _record(
+                platform="Mostaql",
+                url="https://mostaql.com/project/123",
+            )
+        ],
+    )
+    source = MostaqlFileJobSource(
+        client=ScraperFileClient(file_path=str(snap), platform="Mostaql")
+    )
+    delivered = []
+
+    async def process(job, source_arg):
+        delivered.append((job, source_arg))
+
+    class _Logger:
+        async def log_error(self, source_id, error, uid=""):
+            raise AssertionError(f"unexpected error: {error}")
+
+    class _StopAfterOnePoll(Exception):
+        pass
+
+    worker = SourceWorker(source, process, interval=0, logger=_Logger())
+
+    async def stop_idle(_duration):
+        raise _StopAfterOnePoll
+
+    worker._idle_loop = stop_idle
+
+    async def scenario():
+        with pytest.raises(_StopAfterOnePoll):
+            await asyncio.wait_for(worker.run(), timeout=5)
+
+    asyncio.run(scenario())
+
+    assert len(delivered) == 1
+    job, delivered_source = delivered[0]
+    assert delivered_source is source
+    assert job["url"] == "https://mostaql.com/project/123"
+    assert job["identity_source"] == "mostaql"
+    assert job["source"] == "Mostaql"
 
 
 def test_poll_skips_blank_url_records_instead_of_collapsing_them(tmp_path):

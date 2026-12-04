@@ -56,8 +56,9 @@ COPY . /app
 # out of the image (see .dockerignore).
 COPY scripts/migrate_postgres.py /app/scripts/migrate_postgres.py
 
-# Runtime data dirs: Telethon session, JSON dedup/read-state. The
-# audit log itself lives in Postgres (DATABASE_URL), not on this
+# Runtime data dirs: Telethon session, JSON dedup/read-state, and the
+# direct/LinkedIn/Wuzzuf scraper snapshots, cursors, and pending queues.
+# The audit log itself lives in Postgres (DATABASE_URL), not on this
 # filesystem -- see docker-compose.yml for the postgres service.
 RUN mkdir -p /app/sessions /app/database \
     && useradd --create-home --uid 1000 loki \
@@ -65,8 +66,8 @@ RUN mkdir -p /app/sessions /app/database \
 
 USER loki
 
-# Mount volumes (named volumes recommended) so the session and state
-# survive container restarts / rebuilds.
+# Mount volumes (named volumes recommended) so the session, app state, and
+# scraper state under /app/database survive container restarts / rebuilds.
 VOLUME ["/app/sessions", "/app/database"]
 
 # The deploy workflow (docker.yml) gates on .State.Health.Status ==

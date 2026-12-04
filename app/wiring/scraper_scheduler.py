@@ -1,10 +1,11 @@
-"""Container-resident scheduler for the LinkedIn/Wuzzuf scraper.
+"""Container-resident scheduler for the direct and legacy scrapers.
 
 The scraper (scraper/scraper.py) and its deps now live inside the image,
 so no host cron / host-side scraper is needed: this worker runs the
 scraper as a subprocess on the same cadence the FileJobSource pollers read
-its snapshot (config job-source poll_interval; 300s for both linkedin and
-wuzzuf). The whole LinkedIn/Wuzzuf pipeline stays inside the container.
+its snapshots (config job-source poll_interval; 60s for the four direct
+marketplaces, 300s for LinkedIn and Wuzzuf). The whole ingestion pipeline
+stays inside the container.
 
 Why a subprocess and not an import:
 
@@ -51,9 +52,10 @@ WORKER_ID = "scraper_scheduler"
 # run succeeds again -- no restart required.
 CONSECUTIVE_FAILURE_THRESHOLD = 3
 
-# The LinkedIn and Wuzzuf scrapers write separate snapshots and seen-state
-# sidecars beside their module files. The launcher runs both; each
-# FileJobSource reads only its own snapshot.
+# Every platform scraper writes its own snapshot and durable sidecar under
+# the persisted database/scraper directory (database/ is the runtime-data
+# bind mount, so these survive container recreation). The launcher runs all
+# of them; each FileJobSource reads only its own snapshot.
 SCRAPER_SCRIPT = Path(BASE_DIR) / "scraper" / "scraper.py"
 SCRAPER_WORKDIR = Path(BASE_DIR) / "scraper"
 

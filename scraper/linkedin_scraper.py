@@ -1,7 +1,6 @@
 """LinkedIn guest-search and detail scraper."""
 import asyncio
 import re
-from pathlib import Path
 from urllib.parse import quote
 
 from scrapling.parser import Selector
@@ -13,7 +12,7 @@ try:
         absolute_url, canonical_url, clean_text, deduplicate_jobs,
         extract_jsonld_jobposting, fetch_detail_with_backoff,
         filter_before_details, get_attr, run_platform_pipeline,
-        strip_html_tags,
+        scraper_data_file, strip_html_tags,
     )
 except ImportError:  # direct execution: python scraper/linkedin_scraper.py
     from common import (
@@ -21,7 +20,7 @@ except ImportError:  # direct execution: python scraper/linkedin_scraper.py
         absolute_url, canonical_url, clean_text, deduplicate_jobs,
         extract_jsonld_jobposting, fetch_detail_with_backoff,
         filter_before_details, get_attr, run_platform_pipeline,
-        strip_html_tags,
+        scraper_data_file, strip_html_tags,
     )
 
 LINKEDIN_PER_PAGE = 10
@@ -37,8 +36,8 @@ LINKEDIN_GUEST_SEARCH = f"{LINKEDIN_BASE}/jobs-guest/jobs/api/seeMoreJobPostings
 LINKEDIN_GUEST_DETAIL = f"{LINKEDIN_BASE}/jobs-guest/jobs/api/jobPosting"
 LOCATION = "Egypt"
 KEYWORD = None
-OUTPUT_FILE = Path(__file__).resolve().with_name("linkedin_jobs.json")
-SEEN_STATE_FILE = Path(__file__).resolve().with_name("linkedin_seen_jobs_state.json")
+OUTPUT_FILE = scraper_data_file("linkedin_jobs.json")
+SEEN_STATE_FILE = scraper_data_file("linkedin_seen_jobs_state.json")
 
 class _LinkedInResponse:
 

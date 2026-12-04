@@ -179,8 +179,9 @@ pipeline:
 -   **FreeHub** — HTTP polling with persisted seen state and bounded
     backfill at **10 pages** per recovery pass.
 -   **LinkedIn / Wuzzuf** — separate platform scrapers launched by
-    `scraper/scraper.py`. LinkedIn writes `scraper/linkedin_jobs.json` and
-    Wuzzuf writes `scraper/wuzzuf_jobs.json`; each matching file adapter
+    `scraper/scraper.py`. LinkedIn writes
+    `database/scraper/linkedin_jobs.json` and Wuzzuf writes
+    `database/scraper/wuzzuf_jobs.json`; each matching file adapter
     reads only its platform's snapshot. Both run **inside the container**
     on the pollers' cadence (300s).
 -   **WhatsApp** — Neonize live message events from selected groups and
@@ -549,8 +550,8 @@ app/
 
 config/project.json      # deployment-independent configuration baseline
 migrations/postgres/     # versioned schema migrations
-scraper/                 # in-container LinkedIn/Wuzzuf scraper
-database/                # JSON state (runtime)
+scraper/                 # in-container direct + LinkedIn/Wuzzuf scrapers
+database/                # JSON state and scraper snapshots (runtime)
 tests/
 scripts/                 # migrate_postgres.py, ci_smoke_test.py, test.sh
 Dockerfile
