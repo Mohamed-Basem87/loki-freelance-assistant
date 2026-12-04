@@ -11,7 +11,8 @@ try:
         HTTP_TIMEOUT,
         absolute_url, canonical_url, clean_text, deduplicate_jobs,
         extract_jsonld_jobposting, fetch_detail_with_backoff,
-        filter_before_details, get_attr, run_platform_pipeline,
+        filter_before_details, get_attr, record_rate_limit,
+        retry_after_seconds, run_platform_pipeline,
         scraper_data_file, strip_html_tags,
     )
 except ImportError:  # direct execution: python scraper/linkedin_scraper.py
@@ -19,7 +20,8 @@ except ImportError:  # direct execution: python scraper/linkedin_scraper.py
         HTTP_TIMEOUT,
         absolute_url, canonical_url, clean_text, deduplicate_jobs,
         extract_jsonld_jobposting, fetch_detail_with_backoff,
-        filter_before_details, get_attr, run_platform_pipeline,
+        filter_before_details, get_attr, record_rate_limit,
+        retry_after_seconds, run_platform_pipeline,
         scraper_data_file, strip_html_tags,
     )
 
@@ -46,6 +48,7 @@ class _LinkedInResponse:
         "url",
         "text",
         "body",
+        "headers",
         "_selector",
     )
 
@@ -55,6 +58,7 @@ class _LinkedInResponse:
         self.url = str(raw.url)
         self.text = raw.text
         self.body = raw.content
+        self.headers = getattr(raw, "headers", None)
         self._selector = None
 
     def css(self, query):
@@ -387,6 +391,19 @@ async def fetch_linkedin_search_page(
             retries=1,
             retry_delay=0.5,
         )
+
+        if response.status in (401, 403, 429):
+            record_rate_limit(
+                "LinkedIn", response.status,
+                retry_after_seconds(response),
+                f"HTTP {response.status} on search",
+            )
+            return {
+                "start": start,
+                "url": response.url,
+                "status": response.status,
+                "jobs": [],
+            }
 
         return {
             "start":

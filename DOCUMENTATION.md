@@ -350,9 +350,12 @@ classification and notification logic.
     use public HTML listings and detail pages; Freelancer uses its
     documented public projects API. No platform depends on FreeHub and no
     one platform's failure stops another.
--   **LinkedIn/Wuzzuf (legacy cadence):** separate in-container scrapers
-    producing curated JSON snapshots that file-backed adapters poll every
-    300 seconds.
+-   **LinkedIn/Wuzzuf:** separate in-container scrapers producing curated
+    JSON snapshots that file-backed adapters poll every 60 seconds. They
+    share the unified 60-second launcher tick; a 429/403 from either origin
+    triggers a persisted cooldown (5 minutes, doubling per consecutive hit,
+    capped at 40 minutes, honoring `Retry-After`) instead of a hardcoded
+    300-second gate.
 -   **FreeHub (legacy, disabled by default):** HTTP polling with persisted
     seen state and bounded recovery. The code and config entry remain for
     rollback, but `config/project.json` sets `enabled: false`. See section
@@ -671,11 +674,17 @@ rollback path and keeps configuration validation honest.
 # 7. Direct Marketplace and Legacy Scrapers
 
 Four marketplaces run as independent direct sources: Mostaql, Kafiil,
-Freelancer, and Nafezly. LinkedIn and Wuzzuf keep their original scraper
-and 300-second cadence. The small `scraper/scraper.py` launcher schedules
-all six in one subprocess cycle; one platform failing is reported but does
-not stop the others. There is no host-side cron: `app.wiring.scraper_scheduler`
-runs the launcher inside the image.
+Freelancer, and Nafezly. LinkedIn and Wuzzuf remain independent modules on
+their original pipeline, but now share the same unified 60-second launcher
+tick. Politeness is per origin rather than a hardcoded interval: when
+LinkedIn or Wuzzuf returns `429`/`403` (or a `Retry-After`), the launcher
+persists a cooldown for that platform (5 minutes, doubling per consecutive
+hit, capped at 40 minutes) and skips it until the cooldown expires. A clean
+run clears the cooldown, so a throttled origin recovers automatically
+without ever being hammered every minute. The small `scraper/scraper.py`
+launcher schedules all six in one subprocess cycle; one platform failing is
+reported but does not stop the others. There is no host-side cron:
+`app.wiring.scraper_scheduler` runs the launcher inside the image.
 
 ``` text
 scraper_scheduler worker (60s)
@@ -686,7 +695,7 @@ Launch scraper subprocess (scraper/scraper.py)
       +------+--------+----------+---------+-----------+-----------+
       v      v        v          v         v           v
   Mostaql  Kafiil  Freelancer  Nafezly   LinkedIn     Wuzzuf
-   direct   direct   direct     direct   (300s gate) (300s gate)
+   direct   direct   direct     direct   (cooldown)  (cooldown)
       |      |        |          |         |           |
       v      v        v          v         v           v
   mostaql kafiil freelancer nafezly  linkedin    wuzzuf
@@ -716,15 +725,16 @@ and Wuzzuf remain independent modules on their original pipeline.
 | Kafiil | `kafiil.com/projects?page=N`, 10 cards/page | HTML detail, `تفاصيل المشروع` block | numeric project id | 25 requests, 10 details, 2 listing pages, 1 catch-up page/10 min |
 | Freelancer | documented public API `api/projects/0.1/projects/active/` | inline `description` (`full_description=true`) | API numeric id | 10 requests, up to 100 inline details, 2 listing pages, 1 catch-up page/10 min |
 | Nafezly | `nafezly.com/projects?page=N`, 20 cards/page | tolerant JSON-LD `JobPosting` | numeric project id | 25 requests, 10 details, 2 listing pages, 1 catch-up page/10 min |
-| LinkedIn | existing scraper | existing detail extraction | existing URL | unchanged (300s cadence) |
-| Wuzzuf | existing scraper | existing detail extraction | existing URL | unchanged (300s cadence) |
+| LinkedIn | existing scraper | existing detail extraction | existing URL | 60s attempt; persisted cooldown on 429/403 |
+| Wuzzuf | existing scraper | existing detail extraction | existing URL | 60s attempt; persisted cooldown on 429/403 |
 
-The four direct platforms are scheduled every 60 seconds. A cycle always
-fetches listing page 1, may fetch one more newer page when page 1 contains
-new cards, and fetches at most one older catch-up page every 10 minutes.
-The request budget is a hard per-cycle cap shared by listing and detail
-requests; when it is exhausted, remaining work stays pending for the next
-cycle.
+All six platforms are attempted on the unified 60-second scheduler tick. A
+direct cycle always fetches listing page 1, may fetch one more newer page
+when page 1 contains new cards, and fetches at most one older catch-up page
+every 10 minutes. The request budget is a hard per-cycle cap shared by
+listing and detail requests; when it is exhausted, remaining work stays
+pending for the next cycle. LinkedIn and Wuzzuf skip immediately while a
+rate-limit cooldown is active and resume as soon as it expires.
 
 Conservative request estimates per platform:
 
@@ -735,7 +745,10 @@ Conservative request estimates per platform:
 -   Freelancer: typically 1-3 listing requests per cycle and no detail
     requests, roughly 1,500-4,300/day, with a hard ceiling of 14,400/day
     (10 x 1,440).
--   LinkedIn/Wuzzuf: unchanged 300-second cadence (288 cycles/day each).
+-   LinkedIn/Wuzzuf: attempted every 60 seconds, but a 429/403 or
+    `Retry-After` puts the origin into a persisted cooldown (5 minutes
+    doubling to a 40-minute cap), so sustained push-back reduces the real
+    request rate automatically instead of increasing it.
 
 These are deliberately conservative defaults, not throughput targets.
 Tune them only with measured need, and reduce them when a site asks for
@@ -1821,7 +1834,8 @@ Node.js service** for user-facing delivery.
     independent source workers, retry sweeps, heartbeat, healthcheck.
 -   **Sources:** Telegram (event-driven), Mostaql/Kafiil/Freelancer/Nafezly
     (independent direct scrapers, one snapshot each), LinkedIn/Wuzzuf
-    (in-image scraper subprocess at 300s), FreeHub (disabled rollback).
+    (in-image scraper on the unified 60s tick with per-origin 429/403
+    cooldown), FreeHub (disabled rollback).
 -   **Classification:** 7 deterministic categories plus `full_stack`
     arbitration-only, with bounded LLM arbitration.
 -   **Guard:** fail-closed, durable terminal decisions, `full_stack`

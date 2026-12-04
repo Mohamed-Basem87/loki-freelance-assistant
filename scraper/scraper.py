@@ -1,23 +1,28 @@
-"""Run every independent direct job scraper in one bounded cycle.
+"""Run every independent job scraper in one bounded cycle.
 
 Each platform owns its own module, snapshot, and durable state. This
 launcher only schedules them; a failure on one platform is reported without
 stopping the others.
 
-The four direct marketplaces (Mostaql, Kafiil, Freelancer, Nafezly) run on
-every scheduler tick. LinkedIn and Wuzzuf keep their original 300-second
-cadence even though the scheduler now ticks every 60 seconds: the launcher
-records a durable per-platform timestamp and skips a legacy platform until
-its interval has elapsed. The timestamp records the attempt, not success, so
-a failing legacy scrape is retried on its normal cadence instead of being
-hammered every minute.
+Every platform is attempted on every 60-second scheduler tick, so there is
+one unified cadence instead of a 60s/300s split. Politeness is enforced per
+origin rather than by a hardcoded interval:
+
+* the four direct marketplaces already carry their own request budgets,
+  pacing, and durable ``blocked_until`` pauses;
+* LinkedIn and Wuzzuf record a rate-limit/refusal signal when they see
+  429/403, and the launcher turns that into a durable cooldown on top of
+  their normal run (5 minutes, doubling per consecutive limit, capped at
+  40 minutes). A successful run clears it. The cooldown is persisted in the
+  launcher state file, so a restart cannot accidentally resume hammering a
+  site that just asked us to stop.
 """
 import asyncio
 import time
 from pathlib import Path
 
 try:
-    from .common import scraper_data_file
+    from .common import clear_rate_limit, pop_rate_limit, scraper_data_file
     from .direct_common import atomic_write_json, load_json
     from .freelancer_scraper import run as run_freelancer
     from .kafiil_scraper import run as run_kafiil
@@ -26,7 +31,7 @@ try:
     from .nafezly_scraper import run as run_nafezly
     from .wuzzuf_scraper import run as run_wuzzuf
 except ImportError:  # direct execution from scraper/scraper.py
-    from common import scraper_data_file
+    from common import clear_rate_limit, pop_rate_limit, scraper_data_file
     from direct_common import atomic_write_json, load_json
     from freelancer_scraper import run as run_freelancer
     from kafiil_scraper import run as run_kafiil
@@ -36,13 +41,20 @@ except ImportError:  # direct execution from scraper/scraper.py
     from wuzzuf_scraper import run as run_wuzzuf
 
 
-LEGACY_INTERVAL_SECONDS = 300.0
+# Cooldown for an origin that returned 429/403. The first hit pauses for the
+# old 5-minute LinkedIn cadence; each consecutive hit doubles it, capped at
+# 40 minutes. A clean run resets the streak, so a temporarily throttled
+# origin recovers to the unified 60-second cadence automatically.
+RATE_LIMIT_COOLDOWN_BASE_SECONDS = 300.0
+RATE_LIMIT_COOLDOWN_CAP_SECONDS = 2400.0
 LAUNCHER_STATE_FILE = scraper_data_file("scraper_launcher_state.json")
 
-# name, runner, minimum seconds between attempts (0 = every tick).
+# name, runner, optional minimum seconds between attempts (0 = every tick).
+# Direct marketplaces and the legacy pair all run every tick; the interval
+# slot remains supported for tests/overrides but is not used as a cadence.
 PLATFORMS = (
-    ("linkedin", run_linkedin, LEGACY_INTERVAL_SECONDS),
-    ("wuzzuf", run_wuzzuf, LEGACY_INTERVAL_SECONDS),
+    ("linkedin", run_linkedin, 0),
+    ("wuzzuf", run_wuzzuf, 0),
     ("mostaql", run_mostaql, 0),
     ("kafiil", run_kafiil, 0),
     ("freelancer", run_freelancer, 0),
@@ -64,6 +76,14 @@ def _load_launcher_state(path):
 def _due_platforms(state, current):
     due = []
     for name, runner, interval in PLATFORMS:
+        cooldown_until = float(state.get(f"{name}_cooldown_until") or 0.0)
+        if cooldown_until > current:
+            reason = state.get(f"{name}_cooldown_reason") or "rate limited"
+            print(
+                f"[Scraper] skipping {name}: cooling down for "
+                f"{cooldown_until - current:.0f}s more ({reason})"
+            )
+            continue
         if interval > 0:
             last = float(state.get(f"{name}_last_run_at") or 0.0)
             age = current - last
@@ -77,6 +97,50 @@ def _due_platforms(state, current):
     return due
 
 
+def _cooldown_seconds(streak, retry_after):
+    base = min(
+        RATE_LIMIT_COOLDOWN_CAP_SECONDS,
+        RATE_LIMIT_COOLDOWN_BASE_SECONDS * (2 ** max(0, streak - 1)),
+    )
+    try:
+        honored = float(retry_after or 0.0)
+    except (TypeError, ValueError):
+        honored = 0.0
+    return max(base, min(honored, RATE_LIMIT_COOLDOWN_CAP_SECONDS))
+
+
+def _apply_cooldown(state, name, current, signal):
+    streak = int(state.get(f"{name}_rate_limit_streak") or 0) + 1
+    delay = _cooldown_seconds(streak, signal.get("retry_after"))
+    reason = str(signal.get("reason") or "rate limited")
+    state[f"{name}_cooldown_until"] = current + delay
+    state[f"{name}_cooldown_reason"] = reason
+    state[f"{name}_rate_limit_streak"] = streak
+    print(
+        f"[Scraper] {name} cooling down for {delay:.0f}s "
+        f"after {reason} (streak {streak})"
+    )
+
+
+def _clear_cooldown(state, name):
+    state[f"{name}_cooldown_until"] = 0.0
+    state[f"{name}_cooldown_reason"] = ""
+    state[f"{name}_rate_limit_streak"] = 0
+
+
+def _result_rate_limit(result, current):
+    """Extract a rate-limit signal from a direct scraper result, if any."""
+    if not isinstance(result, dict):
+        return None
+    blocked_until = float(result.get("blocked_until") or 0.0)
+    if blocked_until <= current:
+        return None
+    return {
+        "retry_after": blocked_until - current,
+        "reason": result.get("request_error") or "origin blocked",
+    }
+
+
 async def main(now=None, state_file=None):
     """Run one cycle and return each selected platform's result.
 
@@ -88,18 +152,33 @@ async def main(now=None, state_file=None):
     state = _load_launcher_state(state_path)
 
     selected = _due_platforms(state, current)
+    # Drop any stale in-process signal so this run's result is the only one
+    # that can move the cooldown.
+    for name, _runner in selected:
+        clear_rate_limit(name)
     results = await asyncio.gather(
         *(runner() for _name, runner in selected),
         return_exceptions=True,
     )
 
-    # Record every selected attempt. The interval is a cadence, not a
-    # success watermark: a failed legacy run is retried after its normal
-    # interval rather than on every 60-second scheduler tick.
+    # Record every selected attempt. A rate-limit/refusal turns into a
+    # durable cooldown instead of being retried on the very next tick.
     for (name, _runner), result in zip(selected, results):
         state[f"{name}_last_run_at"] = current
+        signal = None
         if not isinstance(result, Exception):
+            signal = _result_rate_limit(result, current)
+
+        legacy_signal = pop_rate_limit(name)
+        if legacy_signal is not None:
+            signal = legacy_signal
+
+        if signal is not None:
+            _apply_cooldown(state, name, current, signal)
+        elif not isinstance(result, Exception):
             state[f"{name}_last_success_at"] = current
+            _clear_cooldown(state, name)
+
     if selected:
         atomic_write_json(state_path, state)
 

@@ -13,7 +13,8 @@ try:
         absolute_url, canonical_url,
         clean_text, deduplicate_jobs, extract_jsonld_jobposting,
         fetch_detail_with_backoff,
-        filter_before_details, get_attr, run_platform_pipeline,
+        filter_before_details, get_attr, record_rate_limit,
+        retry_after_seconds, run_platform_pipeline,
         scraper_data_file, strip_html_tags,
     )
 except ImportError:  # direct execution: python scraper/wuzzuf_scraper.py
@@ -22,7 +23,8 @@ except ImportError:  # direct execution: python scraper/wuzzuf_scraper.py
         absolute_url, canonical_url,
         clean_text, deduplicate_jobs, extract_jsonld_jobposting,
         fetch_detail_with_backoff, filter_before_details, get_attr,
-        run_platform_pipeline, scraper_data_file, strip_html_tags,
+        record_rate_limit, retry_after_seconds, run_platform_pipeline,
+        scraper_data_file, strip_html_tags,
     )
 
 WUZZUF_PER_PAGE = 15
@@ -481,6 +483,20 @@ async def fetch_wuzzuf_page(
         response = await session.get(
             url
         )
+
+        if response.status in (401, 403, 429):
+            record_rate_limit(
+                "Wuzzuf", response.status,
+                retry_after_seconds(response),
+                f"HTTP {response.status} on search",
+            )
+            return {
+                "start": start,
+                "url": response.url,
+                "status": response.status,
+                "jobs": [],
+                "total": None,
+            }
 
         return {
             "start":

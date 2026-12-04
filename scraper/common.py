@@ -19,6 +19,71 @@ MAX_STORED_DESCRIPTION_CHARS = 200_000
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
+# One in-process signal per platform for an origin rate-limit / refusal hit
+# during a run. The legacy LinkedIn/Wuzzuf pipeline is driven by a single
+# ``run_platform_pipeline`` call and does not expose HTTP statuses to the
+# launcher, so it records the event here; the launcher reads and clears it
+# afterwards and turns it into a durable cooldown. Keys are normalized to
+# lowercase so a caller may pass "LinkedIn" or "linkedin".
+_rate_limit_events = {}
+
+
+def _rate_limit_key(platform):
+    return str(platform or "").strip().lower()
+
+
+def record_rate_limit(platform, status=None, retry_after=None, reason=""):
+    """Remember that ``platform`` hit a rate limit / access refusal.
+
+    ``retry_after`` is an optional server-provided delay in seconds. It is
+    advisory: the launcher applies at least its own escalating cooldown so a
+    zero/short header can never turn into a tight retry loop.
+    """
+    key = _rate_limit_key(platform)
+    if not key:
+        return
+    try:
+        delay = max(0.0, float(retry_after or 0.0))
+    except (TypeError, ValueError):
+        delay = 0.0
+    _rate_limit_events[key] = {
+        "status": status,
+        "retry_after": delay,
+        "reason": reason
+        or ("rate-limited" if status == 429 else "access-refused"),
+    }
+
+
+def peek_rate_limit(platform):
+    return _rate_limit_events.get(_rate_limit_key(platform))
+
+
+def pop_rate_limit(platform):
+    return _rate_limit_events.pop(_rate_limit_key(platform), None)
+
+
+def clear_rate_limit(platform):
+    _rate_limit_events.pop(_rate_limit_key(platform), None)
+
+
+def retry_after_seconds(response):
+    """Best-effort numeric ``Retry-After`` (seconds) from a response."""
+    headers = getattr(response, "headers", None) or {}
+    value = None
+    for key in ("retry-after", "Retry-After"):
+        try:
+            value = headers.get(key)
+        except AttributeError:
+            value = None
+        if value is not None:
+            break
+    if value is None:
+        return 0.0
+    try:
+        return max(0.0, float(str(value).strip()))
+    except (TypeError, ValueError):
+        return 0.0
+
 
 def scraper_data_dir():
     """Directory for scraper snapshots and durable cursor/seen state.
@@ -539,14 +604,53 @@ async def fetch_detail_with_backoff(session, url, platform, semaphore, request, 
             status = response.status
             if status == 200:
                 return response, None
+            if status in (401, 403):
+                record_rate_limit(
+                    platform, status, retry_after_seconds(response),
+                    f"HTTP {status} on detail fetch",
+                )
+                return None, f"HTTP {status}"
             if status != 429:
                 return None, f"HTTP {status}"
             if retries >= MAX_429_RETRIES:
+                record_rate_limit(
+                    platform, 429, retry_after_seconds(response),
+                    "HTTP 429 after retries",
+                )
                 return None, "HTTP 429 after retries"
             retries += 1
             wait_time = BACKOFF_429 * (2 ** (retries - 1)) + random.uniform(0, 1)
             print(f"[{platform}] 429 → waiting {wait_time:.1f}s")
             await asyncio.sleep(wait_time)
+
+
+def _merge_output_snapshot(filename, records, limit=1000):
+    """Merge new records into the existing snapshot, newest first.
+
+    The legacy pipeline used to overwrite the whole snapshot every run. That
+    meant a run where some detail fetches failed (or a 429 blocked discovery)
+    silently dropped still-valid records, and the app never saw them again.
+    Merging keeps the last good record for a URL until a later run replaces
+    it, matching how the direct scrapers persist their snapshots.
+    """
+    try:
+        with open(filename, "r", encoding="utf-8") as file:
+            existing = json.load(file)
+    except (FileNotFoundError, json.JSONDecodeError):
+        existing = []
+    if not isinstance(existing, list):
+        existing = []
+    new_records = [record for record in records if isinstance(record, dict)]
+    new_urls = {record.get("url") for record in new_records if record.get("url")}
+    merged = list(new_records)
+    merged.extend(
+        record
+        for record in existing
+        if isinstance(record, dict) and record.get("url") not in new_urls
+    )
+    if limit and limit > 0:
+        merged = merged[:limit]
+    return merged
 
 
 async def run_platform_pipeline(platform, discover, fetch_details, output_file, seen_file):
@@ -556,12 +660,41 @@ async def run_platform_pipeline(platform, discover, fetch_details, output_file, 
     print(f"\n{'=' * 70}\n{platform.upper()} SCRAPER\n{'=' * 70}")
     discovered = deduplicate_jobs(await discover())
     print(f"[{platform}] Discovered unique: {len(discovered)}")
+
+    # A rate-limited discovery request is not "zero jobs": it must not be
+    # allowed to erase the previous snapshot or advance the seen set.
+    blocked = peek_rate_limit(platform)
+    if blocked is not None:
+        print(
+            f"[{platform}] Origin rate-limited/refused "
+            f"({blocked.get('reason')}); keeping the last good snapshot "
+            "and retrying after the cooldown."
+        )
+        return []
+
     seen_keys = load_seen_keys(seen_file)
     _, updated_seen_keys = report_new_jobs(discovered, seen_keys)
-    save_seen_keys(updated_seen_keys, seen_file)
     filtered = filter_before_details(discovered)
     detailed = deduplicate_jobs(await fetch_details(filtered))
+
+    blocked = peek_rate_limit(platform)
+    if blocked is not None:
+        print(
+            f"[{platform}] Origin rate-limited/refused during detail fetch "
+            f"({blocked.get('reason')}); keeping the last good snapshot."
+        )
+        return []
+
     output_records = to_output_schema(detailed)
-    save_results(output_records, output_file)
+    if output_records:
+        merged = _merge_output_snapshot(output_file, output_records)
+        save_results(merged, output_file)
+    else:
+        print(
+            f"[{platform}] No successful records this run; "
+            "keeping the existing snapshot."
+        )
+    save_seen_keys(updated_seen_keys, seen_file)
+    clear_rate_limit(platform)
     print(f"[{platform}] Finished in {loop.time() - started:.1f}s")
     return output_records

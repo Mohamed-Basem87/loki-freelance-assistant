@@ -227,3 +227,162 @@ def test_launcher_keeps_legacy_cadence_but_runs_direct_platforms_every_tick(
     invoked.clear()
     asyncio.run(launcher.main(now=lambda: 1300.0, state_file=state_file))
     assert invoked == ["mostaql", "linkedin", "wuzzuf"]
+
+
+def test_launcher_default_platforms_all_run_every_tick(monkeypatch):
+    import scraper.scraper as launcher
+
+    assert [interval for _name, _runner, interval in launcher.PLATFORMS] == [0] * 6
+    due = launcher._due_platforms({}, 1000.0)
+    assert [name for name, _runner in due] == [
+        "linkedin", "wuzzuf", "mostaql", "kafiil", "freelancer", "nafezly"
+    ]
+
+
+def test_launcher_rate_limit_cooldown_skips_then_recovers(monkeypatch, tmp_path):
+    import scraper.common as common
+    import scraper.scraper as launcher
+
+    invoked = []
+    limit_next = {"linkedin": True}
+
+    def make_runner(name):
+        async def runner():
+            invoked.append(name)
+            if name == "linkedin" and limit_next["linkedin"]:
+                limit_next["linkedin"] = False
+                common.record_rate_limit("LinkedIn", 429, 0, "HTTP 429")
+            return {"platform": name}
+        return runner
+
+    platforms = tuple(
+        (name, make_runner(name), 0)
+        for name in ("mostaql", "linkedin", "wuzzuf")
+    )
+    monkeypatch.setattr(launcher, "PLATFORMS", platforms)
+    state_file = tmp_path / "launcher.json"
+
+    asyncio.run(launcher.main(now=1000.0, state_file=state_file))
+    state = json.loads(state_file.read_text(encoding="utf-8"))
+    assert state["linkedin_cooldown_until"] == 1300.0
+    assert state["linkedin_rate_limit_streak"] == 1
+    assert state["linkedin_cooldown_reason"] == "HTTP 429"
+    assert state["wuzzuf_cooldown_until"] == 0.0
+
+    invoked.clear()
+    asyncio.run(launcher.main(now=1060.0, state_file=state_file))
+    assert invoked == ["mostaql", "wuzzuf"]
+
+    invoked.clear()
+    asyncio.run(launcher.main(now=1301.0, state_file=state_file))
+    assert invoked == ["mostaql", "linkedin", "wuzzuf"]
+    state = json.loads(state_file.read_text(encoding="utf-8"))
+    assert state["linkedin_cooldown_until"] == 0.0
+    assert state["linkedin_rate_limit_streak"] == 0
+
+
+def test_launcher_cooldown_escalates_and_honors_retry_after(monkeypatch, tmp_path):
+    import scraper.common as common
+    import scraper.scraper as launcher
+
+    async def runner():
+        common.record_rate_limit("wuzzuf", 429, 900, "HTTP 429")
+        return []
+
+    monkeypatch.setattr(
+        launcher, "PLATFORMS", (("wuzzuf", runner, 0),)
+    )
+    state_file = tmp_path / "launcher.json"
+
+    asyncio.run(launcher.main(now=1000.0, state_file=state_file))
+    state = json.loads(state_file.read_text(encoding="utf-8"))
+    # Retry-After (900s) is honored over the 300s base cooldown.
+    assert state["wuzzuf_cooldown_until"] == 1900.0
+
+    asyncio.run(launcher.main(now=1901.0, state_file=state_file))
+    state = json.loads(state_file.read_text(encoding="utf-8"))
+    # Second consecutive hit: 600s base, still dominated by Retry-After.
+    assert state["wuzzuf_rate_limit_streak"] == 2
+    assert state["wuzzuf_cooldown_until"] == 2801.0
+
+
+def test_rate_limited_legacy_run_keeps_last_good_snapshot(tmp_path):
+    from scraper.common import (
+        clear_rate_limit, record_rate_limit, run_platform_pipeline,
+    )
+
+    existing = [{
+        "title": "Old Job",
+        "description": "Old description",
+        "raw_text": "Old Job\n\nOld description",
+        "source": "LinkedIn",
+        "url": "https://linkedin.example/jobs/old",
+        "company": "Acme",
+    }]
+    output = tmp_path / "linkedin.json"
+    seen = tmp_path / "linkedin-seen.json"
+    output.write_text(json.dumps(existing), encoding="utf-8")
+
+    async def scenario():
+        async def discover():
+            record_rate_limit("LinkedIn", 429, 60, "HTTP 429 on search")
+            return []
+
+        async def details(jobs):
+            return jobs
+
+        try:
+            records = await run_platform_pipeline(
+                "LinkedIn", discover, details, output, seen
+            )
+        finally:
+            clear_rate_limit("LinkedIn")
+
+        assert records == []
+        assert json.loads(output.read_text(encoding="utf-8")) == existing
+        assert not seen.exists()
+
+    asyncio.run(scenario())
+
+
+def test_pipeline_merges_new_records_and_keeps_existing_urls(tmp_path):
+    from scraper.common import run_platform_pipeline
+
+    existing = [{
+        "title": "Old Job",
+        "description": "Old description",
+        "raw_text": "Old Job\n\nOld description",
+        "source": "LinkedIn",
+        "url": "https://linkedin.example/jobs/old",
+        "company": "Acme",
+    }]
+    output = tmp_path / "linkedin.json"
+    seen = tmp_path / "linkedin-seen.json"
+    output.write_text(json.dumps(existing), encoding="utf-8")
+
+    async def scenario():
+        async def discover():
+            return [{
+                "Platform": "LinkedIn",
+                "Title": "Backend Engineer",
+                "Description": "Build APIs",
+                "Company": "Example",
+                "Link": "https://linkedin.example/jobs/new",
+            }]
+
+        async def details(jobs):
+            return jobs
+
+        records = await run_platform_pipeline(
+            "LinkedIn", discover, details, output, seen
+        )
+
+        stored = json.loads(output.read_text(encoding="utf-8"))
+        assert {record["url"] for record in stored} == {
+            "https://linkedin.example/jobs/old",
+            "https://linkedin.example/jobs/new",
+        }
+        assert stored[0]["url"] == "https://linkedin.example/jobs/new"
+        assert records[0]["url"] == "https://linkedin.example/jobs/new"
+
+    asyncio.run(scenario())

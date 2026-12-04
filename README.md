@@ -183,7 +183,10 @@ pipeline:
     `database/scraper/linkedin_jobs.json` and Wuzzuf writes
     `database/scraper/wuzzuf_jobs.json`; each matching file adapter
     reads only its platform's snapshot. Both run **inside the container**
-    on the pollers' cadence (300s).
+    on the unified 60-second launcher tick. A `429`/`403` (or
+    `Retry-After`) puts that platform into a persisted per-origin cooldown
+    (5 minutes, doubling per consecutive hit up to 40 minutes), so a site
+    pushing back is throttled automatically instead of hammered.
 -   **WhatsApp** — Neonize live message events from selected groups and
     Channels, plus `HistorySyncEv` batches from the linked device. Batches
     are ordered, durably staged in the session volume, and replayed through
