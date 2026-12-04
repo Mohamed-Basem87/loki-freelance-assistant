@@ -88,6 +88,28 @@ def test_run_scraper_once_kills_hung_child(tmp_path):
         asyncio.run(_run_scraper_once(script, tmp_path, timeout=1))
 
 
+def test_run_scraper_once_surfaces_signal_lines_beyond_tail(tmp_path, capsys):
+    """Per-platform cycle outcomes must survive even when verbose request
+    lines from another platform would fill a plain tail."""
+    script = tmp_path / "scraper.py"
+    script.write_text(
+        'print("[DirectScraper:One] cycle_end new=3")\n'
+        "for i in range(50):\n"
+        '    print(f"Fetched (200) noisy line {i}")\n'
+        'print("[DirectScraper:Two] cycle_end new=0")\n',
+        encoding="utf-8",
+    )
+
+    code = asyncio.run(_run_scraper_once(script, tmp_path))
+
+    out = capsys.readouterr().out
+    assert code == 0
+    # First signal is far beyond the tail but must still be echoed.
+    assert "DirectScraper:One" in out
+    assert "DirectScraper:Two" in out
+    assert "signals=2" in out
+
+
 def test_scheduler_factory_runs_scraper_immediately_then_idles(
     tmp_path, _beatless, _scriptless_scraper
 ):

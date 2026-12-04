@@ -66,8 +66,25 @@ SCRAPER_WORKDIR = Path(BASE_DIR) / "scraper"
 # a scrape budget. A stuck child is killed without stalling the app.
 SCRAPER_TIMEOUT_SECONDS = 600
 
-# How much of the child's stdout to echo into the app log per run.
+# How much of the child's non-signal stdout to echo into the app log per run.
+# Verbose request lines ("Fetched (200) ...") from whichever platform finishes
+# last would otherwise fill a plain tail and hide every other platform's
+# per-cycle outcome.
 TAIL_LINES = 15
+
+# Outcome/health lines that must always be echoed regardless of tail position.
+# The scraper emits one ``cycle_end`` per platform per run plus occasional
+# lifecycle events, so surfacing all of them is cheap and is the only way
+# ``docker logs`` can prove every scraper actually ran and yielded work.
+SIGNAL_MARKERS = (
+    "cycle_end",
+    "cycle_failed",
+    "origin_paused",
+    "pending_capped",
+    "catchup_held",
+)
+# Defensive bound: a pathological run cannot flood the log with signals.
+MAX_SIGNAL_LINES = 60
 
 
 async def _run_scraper_once(script_path, workdir, timeout=SCRAPER_TIMEOUT_SECONDS):
@@ -95,9 +112,22 @@ async def _run_scraper_once(script_path, workdir, timeout=SCRAPER_TIMEOUT_SECOND
         )
 
     text = (output_bytes or b"").decode(errors="replace")
-    lines = text.rstrip().splitlines()
-    print(f"[SCRAPER] finished run exit={process.returncode}")
-    for line in lines[-TAIL_LINES:]:
+    lines = [line for line in text.rstrip().splitlines() if line.strip()]
+    signal_lines = []
+    context_lines = []
+    for line in lines:
+        if any(marker in line for marker in SIGNAL_MARKERS):
+            signal_lines.append(line)
+        else:
+            context_lines.append(line)
+
+    print(
+        f"[SCRAPER] finished run exit={process.returncode} "
+        f"lines={len(lines)} signals={len(signal_lines)}"
+    )
+    for line in signal_lines[-MAX_SIGNAL_LINES:]:
+        print(f"[SCRAPER] {line}")
+    for line in context_lines[-TAIL_LINES:]:
         print(f"[SCRAPER] {line}")
     return process.returncode
 
