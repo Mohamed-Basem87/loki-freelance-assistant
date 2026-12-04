@@ -204,7 +204,9 @@ def compose():
     def _scraper_file_factory(source_class, **overrides):
         file_path = overrides.pop("file_path", None)
         if not file_path:
-            file_path = str(BASE_DIR / "jobs_results.json")
+            file_path = str(
+                BASE_DIR / "scraper" / f"{source_class.platform.lower()}_jobs.json"
+            )
         elif not os.path.isabs(file_path):
             file_path = str(BASE_DIR / file_path)
         client = overrides.pop("client", None) or ScraperFileClient(

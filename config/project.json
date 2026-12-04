@@ -166,7 +166,7 @@
         "linkedin"
       ],
       "settings": {
-        "file_path": "scraper/jobs_results.json"
+        "file_path": "scraper/linkedin_jobs.json"
       }
     },
     {
@@ -179,7 +179,7 @@
         "wuzzuf"
       ],
       "settings": {
-        "file_path": "scraper/jobs_results.json"
+        "file_path": "scraper/wuzzuf_jobs.json"
       }
     }
   ]

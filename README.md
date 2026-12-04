@@ -178,10 +178,11 @@ pipeline:
     recovery, bounded at **2,000 messages** per recovery pass.
 -   **FreeHub** — HTTP polling with persisted seen state and bounded
     backfill at **10 pages** per recovery pass.
--   **LinkedIn / Wuzzuf** — a curator process (`scraper/scraper.py`) that
-    writes `scraper/jobs_results.json`; the `LinkedInFileJobSource` /
-    `WuzzufFileJobSource` adapters poll that snapshot. The scraper runs
-    **inside the container** on the same cadence as the pollers (300s).
+-   **LinkedIn / Wuzzuf** — separate platform scrapers launched by
+    `scraper/scraper.py`. LinkedIn writes `scraper/linkedin_jobs.json` and
+    Wuzzuf writes `scraper/wuzzuf_jobs.json`; each matching file adapter
+    reads only its platform's snapshot. Both run **inside the container**
+    on the pollers' cadence (300s).
 -   **WhatsApp** — Neonize live message events from selected groups and
     Channels, plus `HistorySyncEv` batches from the linked device. Batches
     are ordered, durably staged in the session volume, and replayed through

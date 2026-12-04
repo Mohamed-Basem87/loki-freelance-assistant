@@ -601,10 +601,12 @@ protection.
 
 # 7. LinkedIn and Wuzzuf Scraper
 
-LinkedIn and Wuzzuf are handled by a scraper that now ships **inside the
-image** (`scraper/scraper.py`). There is no host-side cron or host script:
-a registered worker (`app.wiring.scraper_scheduler`) runs the scraper as a
-subprocess on the same cadence the file adapters poll its snapshot.
+LinkedIn and Wuzzuf have separate scrapers shipped **inside the image**
+(`scraper/linkedin_scraper.py` and `scraper/wuzzuf_scraper.py`). The small
+`scraper/scraper.py` launcher runs both independently in parallel. There is
+no host-side cron or host script: `app.wiring.scraper_scheduler` runs the
+launcher as a subprocess on the same cadence the file adapters poll their
+separate snapshots.
 
 ``` text
 scraper_scheduler worker
@@ -612,30 +614,19 @@ scraper_scheduler worker
       v
 Launch scraper subprocess (scraper/scraper.py)
       |
-   +--+--------------+
-   v                 v
-LinkedIn           Wuzzuf
-   |                 |
-   +--------+--------+
-            v
-     Discover listings
-            |
-            v
-      Open detail pages
-            |
-            v
-   Extract / curate details
-            |
-            v
-      Normalize records
-            |
-            v
-   scraper/jobs_results.json
-            |
-            v
-   LinkedInFileJobSource /
-   WuzzufFileJobSource
-            |
+      +-----+------+
+      v            v
+LinkedIn         Wuzzuf
+scraper          scraper
+      |            |
+      v            v
+linkedin_jobs  wuzzuf_jobs
+.json          .json
+      |            |
+LinkedInFile   WuzzufFile
+JobSource      JobSource
+      |            |
+      +-----+------+
             v
     Shared Job Pipeline
 ```

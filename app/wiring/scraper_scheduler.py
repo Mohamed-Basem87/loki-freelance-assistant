@@ -51,15 +51,14 @@ WORKER_ID = "scraper_scheduler"
 # run succeeds again -- no restart required.
 CONSECUTIVE_FAILURE_THRESHOLD = 3
 
-# The scraper writes OUTPUT_FILE (`jobs_results.json`) and its
-# seen-state sidecar to CWD, and the FileJobSource config points at
-# scraper/jobs_results.json relative to BASE_DIR -- so the subprocess must
-# run with BASE_DIR/scraper as its working directory.
+# The LinkedIn and Wuzzuf scrapers write separate snapshots and seen-state
+# sidecars beside their module files. The launcher runs both; each
+# FileJobSource reads only its own snapshot.
 SCRAPER_SCRIPT = Path(BASE_DIR) / "scraper" / "scraper.py"
 SCRAPER_WORKDIR = Path(BASE_DIR) / "scraper"
 
-# A single scrape takes ~20s on prod; the timeout is a hang guard, not a
-# budget. Excision of a stuck child is the point (see module docstring).
+# Both platform scrapes run concurrently; the timeout is a hang guard, not
+# a scrape budget. A stuck child is killed without stalling the app.
 SCRAPER_TIMEOUT_SECONDS = 600
 
 # How much of the child's stdout to echo into the app log per run.

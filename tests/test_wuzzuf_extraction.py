@@ -17,8 +17,8 @@ These tests are self-contained: they build minimal synthetic HTML
 fixtures that mimic Wuzzuf's actual page structure (confirmed via a
 real captured page: no JSON-LD, description lives inside an inline
 `Wuzzuf.initialStoreState = {...}` script) rather than depending on
-a large external fixture file, so they run anywhere scraper.py's
-dependencies (scrapling) are installed.
+a large external fixture file, so they run anywhere the platform
+scraper dependencies (scrapling) are installed.
 
 Run with: pytest test_wuzzuf_extraction.py -v
 """
@@ -28,12 +28,14 @@ import json
 import pytest
 from scrapling.parser import Selector
 
-from scraper.scraper import (
+from scraper.common import (
     build_output_record,
     extract_jsonld_jobposting,
+    strip_html_tags,
+)
+from scraper.wuzzuf_scraper import (
     extract_wuzzuf_embedded_state,
     parse_wuzzuf_detail,
-    strip_html_tags,
 )
 
 
@@ -323,7 +325,7 @@ def test_build_output_record_never_exceeds_size_cap():
     if some other code path manages to put something huge into
     job["Description"].
     """
-    from scraper.scraper import MAX_STORED_DESCRIPTION_CHARS
+    from scraper.common import MAX_STORED_DESCRIPTION_CHARS
 
     job = {
         "Title": "Test Job",

@@ -1,8 +1,8 @@
-"""JobSources (LinkedIn / Wuzzuf) backed by the scraper's JSON snapshot.
+"""JobSources (LinkedIn / Wuzzuf) backed by platform-specific JSON snapshots.
 
-scripts/linkedin_wuzzuf_scraper.py writes a jobs_results.json snapshot of
+The LinkedIn and Wuzzuf scraper modules write separate snapshots of
 already-normalized records (title, description, raw_text, source, url,
-company). These adapters attach the app to that file and feed its records
+company). Each adapter reads only its platform's file and feeds records
 through the normal pipeline exactly like FreeHub: poll() -> normalize() ->
 process_job -> mark_seen.
 

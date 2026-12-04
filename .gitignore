@@ -19,6 +19,14 @@ database/*.bak
 logs/
 *.log
 
+# Scraper output and cross-run state
+scraper/jobs_results.json
+scraper/linkedin_jobs.json
+scraper/wuzzuf_jobs.json
+scraper/seen_jobs_state.json
+scraper/linkedin_seen_jobs_state.json
+scraper/wuzzuf_seen_jobs_state.json
+
 # Python cache
 __pycache__/
 *.py[cod]
