@@ -1611,6 +1611,14 @@ healthy / unhealthy
 A stale or `dead` critical worker (including the scraper scheduler after 3
 consecutive failures) makes the container unhealthy.
 
+The probe's own DB/Redis connect budget is 5 seconds per backend, and the
+compose healthcheck allows 15 seconds before Docker kills the probe, with a
+60-second `start_period`. These are deliberately looser than "instant": on a
+busy host a healthy Postgres can take a moment to accept a *new* connection,
+and a 2-second budget used to flip the container `unhealthy` during load
+spikes even though the database was fine. A genuine outage still fails well
+inside the timeout.
+
 ## 18.3 Deployment
 
 ``` text
@@ -1627,9 +1635,15 @@ postgres:16-alpine        loki container
 -   `DATABASE_URL` is overridden inside compose to the internal
     `postgres:5432`.
 -   `./sessions` (Telethon session) and `./database` (JSON state) are
-    bind-mounted for persistence. Per-platform scraper snapshots/state live
-    under `./scraper` and must also survive restarts if cursor continuity is
-    required.
+    bind-mounted for persistence. Per-platform scraper snapshots and durable
+    cursors live under `./database/scraper` (the persisted `/app/database`
+    mount), so they survive container recreation; `SCRAPER_DATA_DIR` can
+    override the location.
+-   The deploy workflow waits up to 4 minutes for Docker to report the new
+    container `healthy` (longer than the healthcheck's own
+    `start_period + retries x interval` convergence window, plus real
+    startup) and only then considers the deployment successful. A crashing
+    or genuinely unhealthy container still fails the deploy.
 -   `scripts/migrate_postgres.py` is explicitly copied into the runtime
     image.
 -   The image ships two runtime modes; the default `CMD` (and compose's

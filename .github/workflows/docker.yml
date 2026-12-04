@@ -176,7 +176,9 @@ jobs:
           username: ${{ vars.DEPLOY_USER }}
           port: ${{ vars.DEPLOY_PORT || '22' }}
           key: ${{ secrets.SSH_PRIVATE_KEY }}
-          command_timeout: "5m"
+          # The health wait alone can take ~3m (see the loop below); leave
+          # room for the image pull, recreate and prune on a busy host.
+          command_timeout: "10m"
           script: |
             set -e
             cd ${{ vars.DEPLOY_DIR }}
@@ -189,19 +191,27 @@ jobs:
             # Fail the deployment if the container starts but does not reach
             # a healthy DB/state-backed runtime state. This catches crash loops
             # and broken bind mounts that `docker compose up -d` alone hides.
-            for i in $(seq 1 12); do
+            #
+            # Wait long enough for Docker's *own* healthcheck to converge:
+            # start_period (60s) + retries (4) x interval (30s) = up to 180s,
+            # plus real startup work (Neonize login/group discovery, scraper
+            # first pass). A 60s window was shorter than Docker's convergence
+            # window, so a perfectly good deploy failed the gate while the
+            # container was still legitimately "starting". Keep polling through
+            # transient "unhealthy" probes instead of failing on the first one;
+            # only the final status after the full window decides the deploy.
+            STATUS=""
+            for i in $(seq 1 48); do
               STATUS="$(docker inspect --format '{{.State.Health.Status}}' "$(docker compose ps -q loki)" 2>/dev/null || true)"
               if [ "$STATUS" = "healthy" ]; then
                 break
               fi
-              if [ "$STATUS" = "unhealthy" ]; then
-                docker compose logs --tail 100 loki || true
-                exit 1
+              if [ "$STATUS" = "exited" ] || [ "$STATUS" = "dead" ]; then
+                break
               fi
               sleep 5
             done
-            STATUS="$(docker inspect --format '{{.State.Health.Status}}' "$(docker compose ps -q loki)" 2>/dev/null || true)"
-            test "$STATUS" = "healthy" || { docker compose logs --tail 100 loki || true; exit 1; }
+            test "$STATUS" = "healthy" || { echo "container did not become healthy (last status: ${STATUS:-unknown})"; docker compose logs --tail 150 loki || true; exit 1; }
 
             # Old :latest and :<sha> images pile up on the host after every
             # deploy (nothing purges them), which is why Portainer shows

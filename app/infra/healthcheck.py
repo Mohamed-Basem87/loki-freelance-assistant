@@ -187,10 +187,18 @@ _WORKER_STALE_MULTIPLIER = 3
 _WORKER_STALE_AFTER_SECONDS = _WORKER_STALE_MULTIPLIER * RUNTIME.heartbeat_interval_seconds
 
 
-# Short, bounded timeouts: this runs as a Docker HEALTHCHECK subprocess
-# on a tight interval, so a slow/unreachable backend must fail fast
-# rather than hang the probe.
-_CONNECT_TIMEOUT_SECONDS = 2
+# Bounded timeouts: this runs as a Docker HEALTHCHECK subprocess on a tight
+# interval, so a genuinely unreachable backend must fail rather than hang
+# the probe. It is deliberately not *too* tight: on a busy host, Postgres/
+# Redis can take more than two seconds to accept a new connection purely
+# because of CPU/IO contention, which is not the same as the backend being
+# down. At 2s those load spikes flipped the container "unhealthy" and made
+# deploys flaky (the probe's own connection timeout fired even though an
+# immediate retry connected in milliseconds). Five seconds still fails a
+# real outage well inside the Docker healthcheck timeout, while absorbing a
+# transient scheduling delay. Keep the compose healthcheck ``timeout``
+# comfortably above this value.
+_CONNECT_TIMEOUT_SECONDS = 5
 
 
 def check_persistence_integrity(database_url, redis_url, state_path):

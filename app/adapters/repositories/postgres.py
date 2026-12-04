@@ -112,10 +112,11 @@ _EXECUTOR = ThreadPoolExecutor(max_workers=_POOL_SIZE, thread_name_prefix="pg-re
 _DATABASE_TIMEOUT_SECONDS = RUNTIME.database_timeout_seconds
 
 # libpq connect timeout used when establishing NEW pooled connections.
-# Matches app.infra.healthcheck's own probe bound: a Postgres that does
-# not answer the TCP/startup handshake within a couple of seconds is not
-# reachable and must fail fast rather than hang a worker thread.
-_CONNECT_TIMEOUT_SECONDS = 2
+# Same 5s bound as app.infra.healthcheck's probe: on a busy host Postgres can
+# take a moment to accept a fresh connection through no fault of its own, and
+# a 2s budget failed such connections during load spikes. A genuinely
+# unreachable backend still fails inside this bound.
+_CONNECT_TIMEOUT_SECONDS = 5
 
 # Recycle pooled connections on an hourly cadence: belt-and-braces over
 # pool_pre_ping for stale connections dropped by idle-timers/load

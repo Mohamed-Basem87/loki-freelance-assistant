@@ -58,13 +58,17 @@ services:
     healthcheck:
       test: ["CMD", "python", "-m", "app.infra.healthcheck"]
       interval: 30s
-      timeout: 5s
-      retries: 3
-      # Covers both the Postgres/Redis connectivity check's own bounded
-      # timeout and the worker heartbeat (app.infra.heartbeat writes its
-      # first beat immediately on startup, well inside this window; see
-      # app/infra/healthcheck.py's worker/runtime health check).
-      start_period: 30s
+      # Must stay comfortably above healthcheck._CONNECT_TIMEOUT_SECONDS so
+      # the probe's own DB/Redis connect budget (5s) can complete instead of
+      # being killed by Docker. The old 5s timeout was also clipping the
+      # probe itself under host load, flipping the container unhealthy.
+      timeout: 15s
+      retries: 4
+      # Covers the Postgres/Redis connectivity probe and real startup work
+      # (Neonize login/group discovery, the first scraper pass). Failures
+      # during this window do not count toward `retries`, so a normal
+      # startup is never reported as an unhealthy container.
+      start_period: 60s
 
 volumes:
   loki_pg_data:
