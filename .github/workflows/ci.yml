@@ -113,7 +113,6 @@ jobs:
           GEMINI_API_KEYS: "ci-placeholder"
           GROQ_API_KEY: "ci-placeholder"
           BOT_TOKEN: "123456789:ci-placeholder"
-          FREEHUB_USER_ID: "ci-placeholder"
           API_ID: "10000000"
           API_HASH: "test-api-hash-not-a-real-secret"
           PHONE_NUMBER: "+10000000000"

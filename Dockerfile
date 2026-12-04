@@ -30,7 +30,7 @@ RUN python -c "import hashlib, platform, urllib.request; arch={'x86_64':'amd64',
 FROM python:3.11-slim AS runtime
 
 LABEL org.opencontainers.image.title="Loki Freelance Assistant"
-LABEL org.opencontainers.image.description="Freelance job monitor: Telegram, FreeHub and WhatsApp (Neonize) ingestion, keyword classifier, Gemini/Groq review, Postgres audit log, Redis stream publish to a separate notification service."
+LABEL org.opencontainers.image.description="Freelance job monitor: six marketplace scrapers, Telegram and WhatsApp (Neonize) ingestion, keyword classifier, Gemini/Groq review, Postgres audit log, Redis stream publish to a separate notification service."
 LABEL org.opencontainers.image.source="https://github.com/Mohamed-Basem87/loki-freelance-assistant"
 
 ENV PYTHONUNBUFFERED=1 \

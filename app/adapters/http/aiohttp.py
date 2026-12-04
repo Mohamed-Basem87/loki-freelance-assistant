@@ -3,8 +3,8 @@
 Owns a single reusable aiohttp.ClientSession for its lifetime instead of
 opening and closing a new session on every request. The previous
 implementation created a brand-new ClientSession (and therefore a fresh
-TCP/TLS handshake) for every single call to request(), including every
-FreeHub poll -- discarding connection pooling/keep-alive entirely and
+TCP/TLS handshake) for every single call to request() -- discarding
+connection pooling/keep-alive entirely and
 adding needless latency and file-descriptor churn to a process that
 polls the same host repeatedly for its whole lifetime.
 """

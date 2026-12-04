@@ -177,15 +177,15 @@ def test_default_registry_skips_scheduler_without_file_sources(monkeypatch):
 
     fake_sources = (
         JobSourceConfig(
-            id="freehub",
-            adapter="app.adapters.sources.freehub:FreeHubJobSource",
+            id="telegram_channels",
+            adapter="app.adapters.sources.telegram:TelegramChannelJobSource",
             poll_interval=60,
             enabled=True,
         ),
     )
 
     class _FakeRuntime:
-        enabled_workers = ("freehub",)
+        enabled_workers = ("telegram_channels",)
 
     monkeypatch.setattr(workers_module, "JOB_SOURCES", fake_sources)
     monkeypatch.setattr(workers_module, "RUNTIME", _FakeRuntime())

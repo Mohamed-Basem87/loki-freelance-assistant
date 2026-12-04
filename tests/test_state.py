@@ -10,11 +10,10 @@ Covers the invariants the audit specifically called out:
     crashing (state.load()'s fallback)
   - saves are atomic (temp file + os.replace, no partial file ever
     left in place of the real one)
-  - the async wrapper introduced in Fix 2 (async_set_last_message_id /
-    async_set_freehub_seen) actually persists correctly, and many
+  - the async wrapper for async_set_last_message_id persists correctly,
+    and many
     concurrent async writes never corrupt the file (the exact race the
     dedicated single-worker executor exists to prevent)
-  - FreeHub's persisted "seen" list round-trips per source
 """
 
 import asyncio
@@ -52,26 +51,6 @@ def test_watermark_round_trips_through_save_and_load(isolated_state_file):
     reloaded.load()
 
     assert reloaded.get_last_message_id(-100123) == 5678
-
-
-def test_freehub_seen_round_trips_per_source(isolated_state_file):
-    manager = StateManager()
-    manager.load()
-
-    assert manager.get_freehub_seen("kafiil") == []
-
-    manager.set_freehub_seen("kafiil", ["a", "b", "c"])
-    manager.set_freehub_seen("freelancer", ["x", "y"])
-
-    reloaded = StateManager()
-    reloaded.load()
-
-    assert reloaded.get_freehub_seen("kafiil") == ["a", "b", "c"]
-    assert reloaded.get_freehub_seen("freelancer") == ["x", "y"]
-    # The two sources' seen-lists must not bleed into each other.
-    assert reloaded.get_freehub_seen("kafiil") != reloaded.get_freehub_seen(
-        "freelancer"
-    )
 
 
 def test_corrupted_state_file_with_no_backup_fails_loud(isolated_state_file):
@@ -142,8 +121,8 @@ def test_async_wrapper_persists_correctly(isolated_state_file):
 
 def test_many_concurrent_async_writes_never_corrupt_the_file(isolated_state_file):
     """
-    Regression test for the Fix 2 concurrency concern: Telegram and
-    FreeHub can both call the async setters around the same time under
+    Regression test for the Fix 2 concurrency concern: source workers
+    can call the async setters around the same time under
     asyncio.gather. Firing a burst of concurrent async writes must
     never produce a torn/invalid state.json -- the dedicated
     single-worker executor (see app.services.state._EXECUTOR) is what

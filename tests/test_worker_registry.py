@@ -137,7 +137,7 @@ def test_normal_completion_still_runs_shutdown_hooks():
 def test_default_registry_rejects_two_job_sources_sharing_one_adapter(monkeypatch):
     """Regression test for F-4: generalizing the Telegram-only duplicate
     driver guard. Two JOB_SOURCES entries that resolve to the same
-    adapter class (e.g. two FreeHub-flavored configs) must not each be
+    adapter class (e.g. two configs for the same marketplace file adapter) must not each be
     allowed to start their own SourceWorker polling loop against the
     same underlying adapter -- that would silently double-ingest it.
     """
@@ -146,22 +146,22 @@ def test_default_registry_rejects_two_job_sources_sharing_one_adapter(monkeypatc
 
     fake_sources = (
         JobSourceConfig(
-            id="freehub", adapter="app.adapters.sources.freehub:FreeHubJobSource",
+            id="mostaql", adapter="app.adapters.sources.scraper_file:MostaqlFileJobSource",
             poll_interval=60, enabled=True,
         ),
         JobSourceConfig(
-            id="freehub_dup", adapter="app.adapters.sources.freehub:FreeHubJobSource",
+            id="mostaql_dup", adapter="app.adapters.sources.scraper_file:MostaqlFileJobSource",
             poll_interval=60, enabled=True,
         ),
     )
 
     class _FakeRuntime:
-        enabled_workers = ("freehub", "freehub_dup")
+        enabled_workers = ("mostaql", "mostaql_dup")
 
     monkeypatch.setattr(workers_module, "JOB_SOURCES", fake_sources)
     monkeypatch.setattr(workers_module, "RUNTIME", _FakeRuntime())
 
-    with pytest.raises(RuntimeError, match="freehub.*freehub_dup|freehub_dup.*freehub"):
+    with pytest.raises(RuntimeError, match="mostaql.*mostaql_dup|mostaql_dup.*mostaql"):
         workers_module.default_registry()
 
 
@@ -173,7 +173,7 @@ def test_default_registry_allows_distinct_adapters(monkeypatch):
 
     fake_sources = (
         JobSourceConfig(
-            id="freehub", adapter="app.adapters.sources.freehub:FreeHubJobSource",
+            id="mostaql", adapter="app.adapters.sources.scraper_file:MostaqlFileJobSource",
             poll_interval=60, enabled=True,
         ),
         JobSourceConfig(
@@ -184,7 +184,7 @@ def test_default_registry_allows_distinct_adapters(monkeypatch):
     )
 
     class _FakeRuntime:
-        enabled_workers = ("freehub", "telegram_channels")
+        enabled_workers = ("mostaql", "telegram_channels")
 
     monkeypatch.setattr(workers_module, "JOB_SOURCES", fake_sources)
     monkeypatch.setattr(workers_module, "RUNTIME", _FakeRuntime())
@@ -199,7 +199,7 @@ def test_default_registry_allows_distinct_adapters(monkeypatch):
 
     registry = workers_module.default_registry()
     registered_ids = {worker_id for worker_id, _ in registry.factories()}
-    assert "freehub" in registered_ids
+    assert "mostaql" in registered_ids
     assert "telegram_channels" in registered_ids
 
 

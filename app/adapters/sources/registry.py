@@ -6,7 +6,7 @@ a per-source factory (a closure over those collaborators) via
 factory that was already registered -- it performs no dependency
 discovery, no importlib path loading based on config strings, and no
 introspection of factory signatures. This registry never reaches into
-app.infra.config / app.state_store / app.services.parser / app.services.freehub to fabricate
+app.infra.config / app.state_store / app.services.parser to fabricate
 dependencies; there is no hidden service locator here.
 
 The only config the registry touches is ``active_ids``, which reports the

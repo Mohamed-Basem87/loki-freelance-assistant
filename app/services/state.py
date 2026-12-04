@@ -11,10 +11,6 @@ from app.infra.heartbeat import liveness, STATE_ALIVE, STATE_DEAD
 
 STATE_FILE = Path(RUNTIME.state_file_path)
 
-_FREEHUB_KEY = "_freehub_seen"
-_FREEHUB_PENDING_KEY = "_freehub_pending"
-_FREEHUB_CURSOR_KEY = "_freehub_backfill_cursor"
-
 # Cross-source dedup records are stored as:
 # {
 #     "project_id": {"job_uuid": "...", "claimed_at": 1234567890.0}
@@ -27,7 +23,7 @@ _CROSS_SOURCE_SEEN_KEY = "_cross_source_seen"
 # How long a cross-source dedup claim lives before it expires.
 #
 # This is the window during which the SAME project id advertised by two
-# different sources (e.g. FreeHub and Telegram) is recognized as one
+# different sources (e.g. a marketplace scraper and Telegram) is recognized as one
 # project and only delivered once. After a claim is older than this it is
 # pruned from state.json (see _prune_cross_source_seen) and a project id
 # can be claimed again -- which is intentional: the value is the work
@@ -58,7 +54,7 @@ _EXECUTOR_POISONED = False
 # ones from a completely different job -- queues up behind it forever,
 # with no exception and nothing to log. This was diagnosed as the
 # likely cause of a real incident (2 Sept 2026) where both Telegram
-# and FreeHub ingestion silently stopped producing jobs simultaneously
+# and Telegram ingestion silently stopped producing jobs simultaneously
 # while the bot's command interface (which never touches this module)
 # kept working, the container stayed alive, and nothing appeared in
 # the errors table -- exactly the signature this class of failure
@@ -81,7 +77,7 @@ class StuckExecutorError(RuntimeError):
     fresh executor is deliberately NOT installed -- it could let a
     second worker mutate the same JSON state concurrently with the
     still-stuck one. The failing call is loud (its caller's existing
-    per-item exception handling, e.g. the Telegram/FreeHub worker
+    per-item exception handling, e.g. the Telegram source worker
     loops, surfaces it), and a restart (a fresh process, hence a fresh
     executor) is the only recovery."""
 
@@ -221,54 +217,11 @@ class StateManager:
         await self.run(self.set_last_message_id, channel_id, message_id)
 
     # ------------------------------------------------------------
-    # FreeHub dedup persistence.
-    # ------------------------------------------------------------
-
-    def get_freehub_seen(self, source: str) -> list:
-        return list(self.data.get(_FREEHUB_KEY, {}).get(source, []))
-
-    def set_freehub_seen(self, source: str, seen_ids: list):
-        bucket = self.data.setdefault(_FREEHUB_KEY, {})
-        bucket[source] = list(seen_ids)
-        self.save()
-
-    async def async_set_freehub_seen(self, source: str, seen_ids: list):
-        await self.run(self.set_freehub_seen, source, seen_ids)
-
-    def get_freehub_pending(self, source: str) -> list[dict]:
-        bucket = self.data.get(_FREEHUB_PENDING_KEY, {})
-        values = bucket.get(source, []) if isinstance(bucket, dict) else []
-        return list(values) if isinstance(values, list) else []
-
-    def set_freehub_pending(self, source: str, projects: list[dict]):
-        bucket = self.data.setdefault(_FREEHUB_PENDING_KEY, {})
-        bucket[source] = list(projects)
-        self.save()
-
-    async def async_set_freehub_pending(self, source: str, projects: list[dict]):
-        await self.run(self.set_freehub_pending, source, projects)
-
-    def get_freehub_backfill_page(self, source: str) -> int:
-        bucket = self.data.get(_FREEHUB_CURSOR_KEY, {})
-        try:
-            return max(2, int(bucket.get(source, 2)))
-        except (AttributeError, TypeError, ValueError):
-            return 2
-
-    def set_freehub_backfill_page(self, source: str, page: int):
-        bucket = self.data.setdefault(_FREEHUB_CURSOR_KEY, {})
-        bucket[source] = max(2, int(page))
-        self.save()
-
-    async def async_set_freehub_backfill_page(self, source: str, page: int):
-        await self.run(self.set_freehub_backfill_page, source, page)
-
-    # ------------------------------------------------------------
     # Cross-source dedup.
     #
     # IMPORTANT: claiming a project is one atomic operation because
     # every mutation runs on the single state executor thread.
-    # This closes the check-then-add race between FreeHub and Telegram.
+    # This closes the check-then-add race between concurrent source workers.
     # ------------------------------------------------------------
 
     def _prune_cross_source_seen(self, now: float):
@@ -320,7 +273,7 @@ class StateManager:
         window, and also for a retry from the same job_uuid that already
         owns the claim. A different job_uuid still loses the claim.
         The check and write happen in the same dedicated executor
-        thread, so concurrent FreeHub/Telegram calls cannot both win.
+        thread, so concurrent source calls cannot both win.
 
         This idempotent ownership check is important for crash recovery:
         a durable job row may be retried after the process has already

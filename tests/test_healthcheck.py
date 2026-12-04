@@ -218,7 +218,7 @@ def test_fresh_alive_worker_with_recent_beat_is_healthy(tmp_paths):
     tick_monotonic = 1_000_000.0
     _write_worker_snapshot(
         heartbeat_path,
-        {"telegram": "alive", "freehub": "alive", "mostaql": "alive", "kafiil": "alive", "freelancer": "alive", "nafezly": "alive", "linkedin": "alive", "wuzzuf": "alive", "scraper_scheduler": "alive", "__heartbeat__": "alive"},
+        {"telegram": "alive", "mostaql": "alive", "kafiil": "alive", "freelancer": "alive", "nafezly": "alive", "linkedin": "alive", "wuzzuf": "alive", "scraper_scheduler": "alive", "__heartbeat__": "alive"},
         tick_monotonic=tick_monotonic,
         last_beat=tick_monotonic - 2,
     )
@@ -236,11 +236,10 @@ def test_stale_alive_worker_fails_even_with_fresh_global_heartbeat(tmp_paths):
     tick_monotonic = 1_000_000.0
     _write_worker_snapshot(
         heartbeat_path,
-        {"telegram": "alive", "freehub": "alive", "mostaql": "alive", "kafiil": "alive", "freelancer": "alive", "nafezly": "alive", "linkedin": "alive", "wuzzuf": "alive", "scraper_scheduler": "alive", "__heartbeat__": "alive"},
+        {"telegram": "alive", "mostaql": "alive", "kafiil": "alive", "freelancer": "alive", "nafezly": "alive", "linkedin": "alive", "wuzzuf": "alive", "scraper_scheduler": "alive", "__heartbeat__": "alive"},
         tick_monotonic=tick_monotonic,
         last_beat=tick_monotonic - 200,
         per_worker_beats={
-            "freehub": tick_monotonic - 2,
             "linkedin": tick_monotonic - 2,
             "wuzzuf": tick_monotonic - 2,
         },
@@ -260,7 +259,7 @@ def test_staleness_is_measured_relative_to_snapshot_not_wall_clock(tmp_paths):
     tick_monotonic = 1_000_000.0
     _write_worker_snapshot(
         heartbeat_path,
-        {"telegram": "alive", "freehub": "alive", "mostaql": "alive", "kafiil": "alive", "freelancer": "alive", "nafezly": "alive", "linkedin": "alive", "wuzzuf": "alive", "scraper_scheduler": "alive", "__heartbeat__": "alive"},
+        {"telegram": "alive", "mostaql": "alive", "kafiil": "alive", "freelancer": "alive", "nafezly": "alive", "linkedin": "alive", "wuzzuf": "alive", "scraper_scheduler": "alive", "__heartbeat__": "alive"},
         tick_monotonic=tick_monotonic,
         last_beat=tick_monotonic - 30,
     )
@@ -284,7 +283,7 @@ def test_reconnecting_worker_is_exempt_from_staleness(tmp_paths):
     tick_monotonic = 1_000_000.0
     _write_worker_snapshot(
         heartbeat_path,
-        {"telegram": "reconnecting", "freehub": "alive", "mostaql": "alive", "kafiil": "alive", "freelancer": "alive", "nafezly": "alive", "linkedin": "alive", "wuzzuf": "alive", "scraper_scheduler": "alive", "__heartbeat__": "alive"},
+        {"telegram": "reconnecting", "mostaql": "alive", "kafiil": "alive", "freelancer": "alive", "nafezly": "alive", "linkedin": "alive", "wuzzuf": "alive", "scraper_scheduler": "alive", "__heartbeat__": "alive"},
         tick_monotonic=tick_monotonic,
         last_beat=tick_monotonic - 1,
         per_worker_beats={"telegram": tick_monotonic - 200},
@@ -304,7 +303,7 @@ def test_shutting_down_worker_does_not_create_false_alarm(tmp_paths):
     _, _, heartbeat_path = tmp_paths
     _write_worker_snapshot(
         heartbeat_path,
-        {"telegram": "shutdown", "freehub": "alive", "mostaql": "alive", "kafiil": "alive", "freelancer": "alive", "nafezly": "alive", "linkedin": "alive", "wuzzuf": "alive", "scraper_scheduler": "alive", "__heartbeat__": "alive"},
+        {"telegram": "shutdown", "mostaql": "alive", "kafiil": "alive", "freelancer": "alive", "nafezly": "alive", "linkedin": "alive", "wuzzuf": "alive", "scraper_scheduler": "alive", "__heartbeat__": "alive"},
     )
     state, _ = healthcheck.check_worker_runtime_health(heartbeat_path, max_age_seconds=90)
     assert state == healthcheck.HEALTHY
@@ -318,7 +317,7 @@ def test_dead_worker_is_detected_immediately_even_with_fresh_state(tmp_paths):
     tick_monotonic = 1_000_000.0
     _write_worker_snapshot(
         heartbeat_path,
-        {"telegram": "dead", "freehub": "alive", "__heartbeat__": "alive"},
+        {"telegram": "dead", "__heartbeat__": "alive"},
         tick_monotonic=tick_monotonic,
         last_beat=tick_monotonic - 1,  # the most recent possible beat
     )
@@ -335,7 +334,7 @@ def test_staleness_check_is_skipped_for_legacy_payloads(tmp_paths):
     _, _, heartbeat_path = tmp_paths
     _write_worker_snapshot(
         heartbeat_path,
-        {"telegram": "alive", "freehub": "alive", "mostaql": "alive", "kafiil": "alive", "freelancer": "alive", "nafezly": "alive", "linkedin": "alive", "wuzzuf": "alive", "scraper_scheduler": "alive", "__heartbeat__": "alive"},
+        {"telegram": "alive", "mostaql": "alive", "kafiil": "alive", "freelancer": "alive", "nafezly": "alive", "linkedin": "alive", "wuzzuf": "alive", "scraper_scheduler": "alive", "__heartbeat__": "alive"},
     )  # no tick_monotonic key
     state, _ = healthcheck.check_worker_runtime_health(
         heartbeat_path, max_age_seconds=90, worker_stale_after_seconds=45
@@ -349,7 +348,7 @@ def test_telegram_dead_but_heartbeat_alive_is_unhealthy(tmp_paths):
     _, _, heartbeat_path = tmp_paths
     _write_worker_snapshot(
         heartbeat_path,
-        {"telegram": "dead", "freehub": "alive", "__heartbeat__": "alive"},
+        {"telegram": "dead", "__heartbeat__": "alive"},
     )
     state, _ = healthcheck.check_worker_runtime_health(heartbeat_path, max_age_seconds=90)
     assert state == healthcheck.UNHEALTHY
@@ -362,7 +361,7 @@ def test_telegram_missing_from_snapshot_is_unhealthy(tmp_paths):
     # Only the heartbeat loop beat; Telegram never appeared.
     _write_worker_snapshot(
         heartbeat_path,
-        {"freehub": "alive", "__heartbeat__": "alive"},
+        {"__heartbeat__": "alive"},
     )
     state, _ = healthcheck.check_worker_runtime_health(heartbeat_path, max_age_seconds=90)
     assert state == healthcheck.UNHEALTHY
@@ -374,7 +373,7 @@ def test_telegram_reconnecting_is_healthy(tmp_paths):
     _, _, heartbeat_path = tmp_paths
     _write_worker_snapshot(
         heartbeat_path,
-        {"telegram": "reconnecting", "freehub": "alive", "mostaql": "alive", "kafiil": "alive", "freelancer": "alive", "nafezly": "alive", "linkedin": "alive", "wuzzuf": "alive", "scraper_scheduler": "alive", "__heartbeat__": "alive"},
+        {"telegram": "reconnecting", "mostaql": "alive", "kafiil": "alive", "freelancer": "alive", "nafezly": "alive", "linkedin": "alive", "wuzzuf": "alive", "scraper_scheduler": "alive", "__heartbeat__": "alive"},
     )
     state, _ = healthcheck.check_worker_runtime_health(heartbeat_path, max_age_seconds=90)
     # Reconnecting should be DEGRADED, not HEALTHY
@@ -385,50 +384,10 @@ def test_telegram_alive_plus_heartbeat_is_healthy(tmp_paths):
     _, _, heartbeat_path = tmp_paths
     _write_worker_snapshot(
         heartbeat_path,
-        {"telegram": "alive", "freehub": "alive", "mostaql": "alive", "kafiil": "alive", "freelancer": "alive", "nafezly": "alive", "linkedin": "alive", "wuzzuf": "alive", "scraper_scheduler": "alive", "__heartbeat__": "alive"},
+        {"telegram": "alive", "mostaql": "alive", "kafiil": "alive", "freelancer": "alive", "nafezly": "alive", "linkedin": "alive", "wuzzuf": "alive", "scraper_scheduler": "alive", "__heartbeat__": "alive"},
     )
     state, _ = healthcheck.check_worker_runtime_health(heartbeat_path, max_age_seconds=90)
     assert state == healthcheck.HEALTHY
-
-
-def test_freehub_missing_from_snapshot_is_unhealthy(tmp_paths):
-    """FreeHub remains a supported legacy ingestion path. A dead/vanished
-    FreeHub worker must fail health when the deployment explicitly requires
-    it, even with Telegram and the heartbeat loop alive and fresh."""
-    _, _, heartbeat_path = tmp_paths
-    _write_worker_snapshot(
-        heartbeat_path,
-        {"telegram": "alive", "__heartbeat__": "alive"},
-    )
-    state, _ = healthcheck.check_worker_runtime_health(
-        heartbeat_path,
-        max_age_seconds=90,
-        critical_workers={"telegram", "freehub", "__heartbeat__"},
-    )
-    assert state == healthcheck.UNHEALTHY
-
-
-def test_freehub_stale_alive_worker_fails_health(tmp_paths):
-    """A stale-but-alive FreeHub worker is hung: its SourceWorker beats on a
-    10s sub-cadence even during idle sleeps, so a beat gap beyond the window
-    means it stopped making progress, not that it is between polls."""
-    _, _, heartbeat_path = tmp_paths
-    tick_monotonic = 1_000_000.0
-    _write_worker_snapshot(
-        heartbeat_path,
-        {"telegram": "alive", "freehub": "alive", "mostaql": "alive", "kafiil": "alive", "freelancer": "alive", "nafezly": "alive", "linkedin": "alive", "wuzzuf": "alive", "scraper_scheduler": "alive", "__heartbeat__": "alive"},
-        tick_monotonic=tick_monotonic,
-        last_beat=tick_monotonic - 2,
-        per_worker_beats={"freehub": tick_monotonic - 200},
-    )
-    state, details = healthcheck.check_worker_runtime_health(
-        heartbeat_path,
-        max_age_seconds=90,
-        critical_workers={"telegram", "freehub", "__heartbeat__"},
-        worker_stale_after_seconds=45,
-    )
-    assert state == healthcheck.UNHEALTHY
-    assert "stale_workers" in details.get("checks", {})
 
 
 def test_any_critical_worker_dead_fails_even_if_others_alive(tmp_paths):
@@ -436,7 +395,7 @@ def test_any_critical_worker_dead_fails_even_if_others_alive(tmp_paths):
     _, _, heartbeat_path = tmp_paths
     _write_worker_snapshot(
         heartbeat_path,
-        {"telegram": "alive", "freehub": "alive", "__heartbeat__": "dead"},
+        {"telegram": "alive", "__heartbeat__": "dead"},
     )
     state, _ = healthcheck.check_worker_runtime_health(heartbeat_path, max_age_seconds=90)
     assert state == healthcheck.UNHEALTHY
@@ -456,20 +415,18 @@ def _cfg(id, adapter, enabled=True):
     return SimpleNamespace(id=id, adapter=adapter, enabled=enabled)
 
 
-_FREEHUB_CFG = _cfg("freehub", "app.adapters.sources.freehub:FreeHubJobSource")
 _TG_CHANNELS_CFG = _cfg("telegram_channels", "app.adapters.sources.telegram:TelegramChannelJobSource")
 _NEONIZE_CFG = _cfg("neonize", "app.adapters.sources.neonize:NeonizeChannelJobSource")
 _OTHER_CFG = _cfg("other", "app.adapters.sources.other:OtherJobSource")
 
 _DEFAULT_WORKERS = {
-    "telegram", "freehub", "classification_retry", "notification_retry", "user_notifications",
+    "telegram", "classification_retry", "notification_retry", "user_notifications",
 }
 
 
 def test_expected_critical_workers_matches_the_standard_deployment_default():
     """With the default configuration the derived set must be exactly the
-    deployed ingestion workers plus the heartbeat beat. FreeHub is disabled
-    in the baseline, so it is not required. Every scraper-file-backed source
+    deployed ingestion workers plus the heartbeat beat. Every scraper-file-backed source
     needs the scraper_scheduler worker that keeps its snapshot fresh (see
     _SCRAPER_ADAPTER_MODULE_PREFIX)."""
     assert healthcheck.expected_critical_workers() == {
@@ -483,8 +440,8 @@ def test_expected_critical_workers_requires_scraper_scheduler_only_when_a_scrape
     require the scraper_scheduler worker -- it never runs, so requiring
     it would fail an otherwise-healthy deployment."""
     result = healthcheck.expected_critical_workers(
-        enabled_workers={"telegram", "freehub"},
-        job_sources=[_FREEHUB_CFG, _TG_CHANNELS_CFG],
+        enabled_workers={"telegram"},
+        job_sources=[_TG_CHANNELS_CFG],
     )
     assert "scraper_scheduler" not in result
 
@@ -507,12 +464,12 @@ def test_persistence_worker_quarantine_fails_health_even_when_not_a_critical_wor
     _, _, heartbeat_path = tmp_paths
     _write_worker_snapshot(
         heartbeat_path,
-        {"freehub": "alive", "__heartbeat__": "alive", "db_worker": "dead"},
+        {"telegram": "alive", "__heartbeat__": "alive", "db_worker": "dead"},
     )
     state, details = healthcheck.check_worker_runtime_health(
         heartbeat_path,
         max_age_seconds=90,
-        critical_workers={"freehub", "__heartbeat__"},
+        critical_workers={"telegram", "__heartbeat__"},
     )
     assert state == healthcheck.UNHEALTHY
     assert details["checks"]["persistence_worker_quarantined"]["workers"] == ["db_worker"]
@@ -525,12 +482,12 @@ def test_persistence_worker_absent_is_not_a_failure(tmp_paths):
     _, _, heartbeat_path = tmp_paths
     _write_worker_snapshot(
         heartbeat_path,
-        {"freehub": "alive", "__heartbeat__": "alive"},
+        {"telegram": "alive", "__heartbeat__": "alive"},
     )
     state, _ = healthcheck.check_worker_runtime_health(
         heartbeat_path,
         max_age_seconds=90,
-        critical_workers={"freehub", "__heartbeat__"},
+        critical_workers={"telegram", "__heartbeat__"},
     )
     assert state == healthcheck.HEALTHY
 
@@ -541,9 +498,9 @@ def test_expected_critical_workers_maps_telegram_channel_source_to_its_liveness_
     beats), not to the config entry's own id."""
     result = healthcheck.expected_critical_workers(
         enabled_workers=_DEFAULT_WORKERS,
-        job_sources=[_FREEHUB_CFG, _TG_CHANNELS_CFG],
+        job_sources=[_TG_CHANNELS_CFG],
     )
-    assert result == {"telegram", "freehub", "__heartbeat__"}
+    assert result == {"telegram", "__heartbeat__"}
 
 
 def test_expected_critical_workers_maps_neonize_adapter_to_its_liveness_key():
@@ -586,8 +543,8 @@ def test_neonize_missing_from_snapshot_is_unhealthy(tmp_paths):
 def test_expected_critical_workers_omits_disabled_and_unselected_sources():
     """A job source that is not enabled, or not present in
     ENABLED_WORKERS, never runs -- it must not be required by health."""
-    disabled = _cfg("freehub", "app.adapters.sources.freehub:FreeHubJobSource", enabled=False)
-    unselected = _cfg("freehub", "app.adapters.sources.freehub:FreeHubJobSource", enabled=True)
+    disabled = _cfg("mostaql", "app.adapters.sources.scraper_file:MostaqlFileJobSource", enabled=False)
+    unselected = _cfg("mostaql", "app.adapters.sources.scraper_file:MostaqlFileJobSource", enabled=True)
     result = healthcheck.expected_critical_workers(
         enabled_workers={"telegram"},
         job_sources=[disabled, unselected],
@@ -601,7 +558,7 @@ def test_expected_critical_workers_omits_retry_loops_and_the_heartbeat_is_always
     heartbeat beat is always required (it proves the event loop turns)."""
     result = healthcheck.expected_critical_workers(
         enabled_workers={"telegram", "classification_retry", "notification_retry", "user_notifications"},
-        job_sources=[_FREEHUB_CFG],
+        job_sources=[],
     )
     assert result == {"telegram", "__heartbeat__"}
 
@@ -626,29 +583,29 @@ def test_disabling_telegram_worker_drops_telegram_from_the_critical_set(tmp_path
     _, _, heartbeat_path = tmp_paths
     _write_worker_snapshot(
         heartbeat_path,
-        {"telegram": "alive", "freehub": "alive", "mostaql": "alive", "kafiil": "alive", "freelancer": "alive", "nafezly": "alive", "linkedin": "alive", "wuzzuf": "alive", "scraper_scheduler": "alive", "__heartbeat__": "alive"},
+        {"mostaql": "alive", "scraper_scheduler": "alive", "__heartbeat__": "alive"},
     )
     healthcheck.check_worker_runtime_health(
         heartbeat_path,
         max_age_seconds=90,
         critical_workers=healthcheck.expected_critical_workers(
-            enabled_workers={"freehub"},
-            job_sources=[_FREEHUB_CFG],
+            enabled_workers={"other"},
+            job_sources=[_OTHER_CFG],
         ),
     )  # must not raise despite 'telegram' being absent
 
-    # The same deployment, but FreeHub dead: must still fail -- the
+    # The same deployment, but the other ingestion worker is dead: must still fail -- the
     # derived set is not just 'telegram removal'.
     _write_worker_snapshot(
         heartbeat_path,
-        {"freehub": "dead", "__heartbeat__": "alive"},
+        {"other": "dead", "__heartbeat__": "alive"},
     )
     state, _ = healthcheck.check_worker_runtime_health(
         heartbeat_path,
         max_age_seconds=90,
         critical_workers=healthcheck.expected_critical_workers(
-            enabled_workers={"freehub"},
-            job_sources=[_FREEHUB_CFG],
+            enabled_workers={"other"},
+            job_sources=[_OTHER_CFG],
         ),
     )
     assert state == healthcheck.UNHEALTHY

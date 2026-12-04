@@ -29,7 +29,7 @@ reachable" signal:
 
      The per-worker status closes the "heartbeat alive but a critical
      worker is dead" gap: the global heartbeat loop can keep ticking
-     even while a critical ingestion worker (e.g. Telegram or FreeHub)
+     even while a critical ingestion worker (e.g. Telegram or a scraper)
      has died, so health must inspect each worker individually, not
      just the aggregate tick. The per-worker staleness check closes the
      remaining gap: a worker whose task never ended and whose state
@@ -76,12 +76,11 @@ UNHEALTHY = "UNHEALTHY"
 # Adapter-path -> liveness key, for resolving a job-source config entry
 # to the per-worker liveness key its worker actually beats. SourceWorker
 # beats `source.id` (JobSource.id), so most entries map to themselves
-# (FreeHubJobSource.id == "freehub"); the canonical live Telegram worker
+# (for file-backed scraper sources); the canonical live Telegram worker
 # beats the liveness key "telegram" even though its job-source entry is
 # configured as id "telegram_channels" -- the key the distributed workers
 # (TelegramChannelWorker) and the heartbeat snapshot agree on.
 _ADAPTER_LIVENESS_IDS = {
-    "app.adapters.sources.freehub:FreeHubJobSource": "freehub",
     "app.adapters.sources.telegram:TelegramChannelJobSource": "telegram",
     "app.adapters.sources.neonize:NeonizeChannelJobSource": "neonize",
 }

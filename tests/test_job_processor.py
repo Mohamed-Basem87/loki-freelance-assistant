@@ -24,7 +24,7 @@ import pytest
 
 import app.services.job_processor as jp
 import app.services.state as state_module
-from app.adapters.state.json import JsonStateStore
+from app.adapters.state.dedup import StateDedupStore
 from app.services.state import StateManager
 
 from tests._business_node_fakes import (
@@ -49,7 +49,7 @@ def isolated_dedup(tmp_path, monkeypatch):
     monkeypatch.setattr(state_module, "STATE_FILE", fake_state_file)
     manager = StateManager()
     manager.load()
-    return JsonStateStore(manager)
+    return StateDedupStore(manager)
 
 
 @pytest.fixture()
@@ -165,20 +165,18 @@ def test_telegram_legacy_uuid_is_recognized_as_a_duplicate(pipeline):
     )
 
 
-def test_freehub_legacy_uuid_is_recognized_as_a_duplicate(pipeline):
-    """Same scenario for FreeHub: a job logged under the OLD scheme (job
-    ["source"] = live platform field) must be recognized as a duplicate
-    reprocessed under the NEW scheme (the fixed poll source)."""
+def test_marketplace_legacy_uuid_is_recognized_as_a_duplicate(pipeline):
+    """A row logged with the source label's original casing remains
+    recognizable when a scraper replays it under the canonical source ID."""
     repo, _ = pipeline
 
-    live_platform_field = "SomeMarketplaceName"
-    poll_source = "kafiil"
-    project_id = "freehub-project-42"
+    legacy_source = "Mostaql"
+    canonical_source = "mostaql"
+    project_id = "project-42"
+    legacy_uuid = jp._make_job_uuid(legacy_source, project_id)
+    _seed_legacy_row(repo, legacy_uuid, project_id, legacy_source, "Old Title")
 
-    legacy_uuid = jp._make_job_uuid(live_platform_field, project_id)
-    _seed_legacy_row(repo, legacy_uuid, project_id, live_platform_field, "Old FreeHub Title")
-
-    _run(_job(source=live_platform_field), project_id, poll_source)
+    _run(_job(source=legacy_source), project_id, canonical_source)
 
     assert set(repo.rows) == {legacy_uuid}
 
@@ -335,7 +333,7 @@ def test_llm_error_is_durable_and_retryable(pipeline, monkeypatch):
 def test_two_concurrent_callers_cannot_both_classify_the_same_pending_job(
     pipeline, monkeypatch
 ):
-    """FreeHub rediscovery and the classification retry sweep are two
+    """Source rediscovery and the classification retry sweep are two
     independent callers that can both observe the same durably-pending
     job past its backoff window at once. Exactly one may win the
     claim_pending_classification() lease and call the provider."""

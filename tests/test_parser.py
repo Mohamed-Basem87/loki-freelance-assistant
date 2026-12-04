@@ -66,7 +66,7 @@ def test_nafezly_detection_by_arabic_name():
     The Nafezly-specific parsing path also triggers when the source
     string contains the Arabic name "نفذلي" -- this handles the case
     where the source is already the abbreviated display name (e.g.
-    from FreeHub or a previously-normalized channel title).
+    from a marketplace adapter or a previously-normalized channel title).
     """
     text = "عنوان المشروع : اختبار عربي\n\nتفاصيل المشروع : وصف قصير\n"
 

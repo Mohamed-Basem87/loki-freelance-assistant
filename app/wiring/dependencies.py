@@ -42,7 +42,7 @@ from app.ports import JobRepository, StateStore, DedupStore
 # migrating those modules to constructor injection first. Compatibility shim
 # only; new production code must take the repository via composition.
 logger = DependencyProxy("logger", allowed=set(JobRepository._METHODS))
-state = DependencyProxy("state", allowed={name for cls in (StateStore, DedupStore) for name in cls.__dict__ if not name.startswith("_")})
+state = DependencyProxy("state", allowed={name for name in StateStore.__dict__ if not name.startswith("_")})
 dedup = DependencyProxy("dedup", allowed={name for name in DedupStore.__dict__ if not name.startswith("_")})
 parser = DependencyProxy("parser", allowed={"parse", "resolve", "register"})
 resolver = DependencyProxy("resolver", allowed=None)

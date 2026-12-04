@@ -49,15 +49,12 @@ class LLMProviderConfig:
 @dataclass(frozen=True)
 class RecoveryPolicy:
     telegram_max_messages: int
-    freehub_max_backfill_pages: int
     telegram_retry_base_seconds: int
     telegram_retry_cap_seconds: int
 
 
 @dataclass(frozen=True)
 class RuntimePolicy:
-    freehub_poll_interval: float
-    freehub_page_size: int
     notification_retry_interval: int
     state_timeout_seconds: int
     database_timeout_seconds: int
@@ -81,7 +78,6 @@ class RuntimePolicy:
     notification_backoff_base_seconds: int
     notification_backoff_cap_seconds: int
     user_bot_poll_interval: float
-    freehub_base_url: str
     url_shortener_domain: str
     url_shortener_endpoint: str
     url_shortener_failure_mode: str
@@ -149,11 +145,11 @@ LLM_PROVIDERS = tuple(
 )
 
 _source_items = _CONFIG["sources"]
-_JOB_SOURCE_ITEMS = _CONFIG.get("job_sources", [{"id":"freehub","adapter":"freehub","poll_interval":_CONFIG["runtime"]["freehub_poll_interval"],"enabled":True}])
+_JOB_SOURCE_ITEMS = _CONFIG.get("job_sources", [])
 def _job_source_config(item):
     source_id = str(item["id"])
     env_key = re.sub(r"[^A-Za-z0-9]", "_", source_id).upper()
-    interval = float(_env(f"JOB_SOURCE_{env_key}_POLL_INTERVAL", str(item.get("poll_interval", _CONFIG["runtime"]["freehub_poll_interval"]))))
+    interval = float(_env(f"JOB_SOURCE_{env_key}_POLL_INTERVAL", str(item.get("poll_interval", 60))))
     enabled = _env(f"JOB_SOURCE_{env_key}_ENABLED", str(bool(item.get("enabled", True)))).lower() not in {"0", "false", "no", "off"}
     return JobSourceConfig(
         source_id,
@@ -177,25 +173,6 @@ if _job_source_selector:
 else:
     JOB_SOURCES = _all_job_sources
 
-_freehub_source_items = tuple(
-    item for item in _source_items if item.get("freehub_source", True)
-)
-_env_source_ids = _env("FREEHUB_SOURCES")
-_source_ids = tuple(
-    value.strip().lower()
-    for value in (
-        _env_source_ids.split(",")
-        if _env_source_ids
-        else [item["id"] for item in _freehub_source_items]
-    )
-    if value.strip()
-)
-_known_upstream_source_ids = {
-    item["id"].lower() for item in _freehub_source_items
-}
-_unknown_upstream_sources = sorted(set(_source_ids) - _known_upstream_source_ids)
-if _unknown_upstream_sources:
-    raise ValueError(f"FREEHUB_SOURCES contains unknown upstream source(s): {', '.join(_unknown_upstream_sources)}")
 _profiles = [
     SourceProfile(
         item["id"],
@@ -204,11 +181,9 @@ _profiles = [
     )
     for item in _source_items
 ]
-# JOB_SOURCES are adapter identities, not upstream platform identities.
-# Source profiles may include transports. Only items marked as FreeHub
-# upstream sources participate in FreeHub polling.
+# JOB_SOURCES are adapter identities; source profiles are the canonical
+# marketplace identities used for channel routing and normalization.
 SOURCES = tuple(_profiles)
-SOURCE_IDS = tuple(_source_ids)
 
 def _resolve_path(value: str) -> str:
     """Resolve a possibly-relative configured path against BASE_DIR.
@@ -236,8 +211,6 @@ def _resolve_path(value: str) -> str:
 
 _r = _CONFIG["runtime"]
 RUNTIME = RuntimePolicy(
-    freehub_poll_interval=_float("FREEHUB_POLL_INTERVAL", _r["freehub_poll_interval"]),
-    freehub_page_size=_int("FREEHUB_PAGE_SIZE", _r["freehub_page_size"]),
     notification_retry_interval=_int("NOTIFICATION_RETRY_INTERVAL", _r["notification_retry_interval"]),
     state_timeout_seconds=_int("STATE_TIMEOUT_SECONDS", _r["state_timeout_seconds"]),
     database_timeout_seconds=_int("DATABASE_TIMEOUT_SECONDS", _r["database_timeout_seconds"]),
@@ -284,11 +257,10 @@ RUNTIME = RuntimePolicy(
     heartbeat_interval_seconds=_float("HEARTBEAT_INTERVAL_SECONDS", 15),
     heartbeat_max_age_seconds=_float("HEARTBEAT_MAX_AGE_SECONDS", 90),
     rejection_reason_category_id=_env("REJECTION_REASON_CATEGORY_ID", _r["rejection_reason_category_id"]),
-    enabled_workers=tuple(x.strip().lower() for x in _env("ENABLED_WORKERS", ",".join(_r.get("enabled_workers", ("telegram", "freehub", "classification_retry", "notification_retry", "user_notifications")))).split(",") if x.strip()),
+    enabled_workers=tuple(x.strip().lower() for x in _env("ENABLED_WORKERS", ",".join(_r.get("enabled_workers", ("telegram", "classification_retry", "notification_retry", "user_notifications")))).split(",") if x.strip()),
     notification_backoff_base_seconds=_int("NOTIFICATION_BACKOFF_BASE_SECONDS", _r["notification_backoff_base_seconds"]),
     notification_backoff_cap_seconds=_int("NOTIFICATION_BACKOFF_CAP_SECONDS", _r["notification_backoff_cap_seconds"]),
     user_bot_poll_interval=_float("USER_BOT_POLL_INTERVAL", _r["user_bot_poll_interval"]),
-    freehub_base_url=_env("FREEHUB_BASE_URL", _CONFIG["freehub"]["base_url"]).rstrip("/"),
     # Internal URL-shortener service (see app/core/url_shortener.py). Domain and
     # endpoint are deliberately separate env vars per the deployment
     # contract; failure_mode toggles what happens on a transport-level
@@ -303,7 +275,6 @@ RUNTIME = RuntimePolicy(
 
 RECOVERY = RecoveryPolicy(
     telegram_max_messages=_int("TELEGRAM_MAX_RECOVERY_MESSAGES", _r["telegram_max_recovery_messages"]),
-    freehub_max_backfill_pages=_int("FREEHUB_MAX_BACKFILL_PAGES", _r["freehub_max_backfill_pages"]),
     telegram_retry_base_seconds=_int("TELEGRAM_RECOVERY_RETRY_BASE_SECONDS", _r.get("telegram_recovery_retry_base_seconds", 5)),
     telegram_retry_cap_seconds=_int("TELEGRAM_RECOVERY_RETRY_CAP_SECONDS", _r.get("telegram_recovery_retry_cap_seconds", 300)),
 )
@@ -316,7 +287,7 @@ def _validate_positive(name, value, *, minimum=0):
 
 
 for _name in (
-    "freehub_poll_interval", "freehub_page_size", "notification_retry_interval",
+    "notification_retry_interval",
     "state_timeout_seconds", "database_timeout_seconds",
     "delivery_concurrency", "user_bot_batch_size", "http_timeout_seconds",
     "external_call_timeout_seconds",
@@ -324,14 +295,12 @@ for _name in (
     "max_description_length", "max_reason_length",
     "llm_compact_arbitration_chars", "notification_backoff_base_seconds",
     "notification_backoff_cap_seconds", "user_bot_poll_interval",
-    "freehub_page_size",
     "heartbeat_interval_seconds", "heartbeat_max_age_seconds",
 ):
     _validate_positive(_name, getattr(RUNTIME, _name))
 
 _validate_positive("user_bot_max_attempts", RUNTIME.user_bot_max_attempts, minimum=0)
 _validate_positive("telegram_max_recovery_messages", RECOVERY.telegram_max_messages)
-_validate_positive("freehub_max_backfill_pages", RECOVERY.freehub_max_backfill_pages)
 _validate_positive("telegram_retry_base_seconds", RECOVERY.telegram_retry_base_seconds)
 _validate_positive("telegram_retry_cap_seconds", RECOVERY.telegram_retry_cap_seconds)
 
@@ -348,7 +317,7 @@ if RUNTIME.heartbeat_max_age_seconds < RUNTIME.heartbeat_interval_seconds:
     )
 
 # Every outbound call the app frames with no HTTP layer of its own
-# (Telethon RPCs, the FreeHub/LLM sync SDK calls that run via
+# (Telethon RPCs and LLM sync SDK calls that run via
 # asyncio.to_thread) is bounded by EXTERNAL_CALL_TIMEOUT_SECONDS (see
 # app.infra.timeouts). HTTP_TIMEOUT_SECONDS is the SDK/HTTP-layer deadline
 # those same calls observe while doing real network I/O. An
@@ -363,33 +332,6 @@ if RUNTIME.external_call_timeout_seconds < RUNTIME.http_timeout_seconds:
         f"http_timeout_seconds={RUNTIME.http_timeout_seconds})"
     )
 
-
-def _warn_if_freehub_endpoint_is_plaintext(base_url: str) -> bool:
-    """Audit finding P1-5: FreeHub's configured endpoint is plain HTTP,
-    not HTTPS, so traffic to/from it is unauthenticated and
-    unencrypted -- vulnerable to tampering, content injection,
-    response manipulation, and passive observation at the network
-    level. The audit's own accepted mitigation, when moving the
-    upstream itself to HTTPS is not immediately possible, is to make
-    this trust boundary explicit rather than silent. Returns whether a
-    warning was emitted, so this is unit-testable without capturing
-    stdout.
-    """
-    if base_url.lower().startswith("http://"):
-        print(
-            "[CONFIG WARNING] FREEHUB_BASE_URL uses plaintext HTTP "
-            f"({base_url!r}). Traffic to this endpoint is not "
-            "protected by TLS and can be tampered with, injected "
-            "into, or observed by anything on the network path. "
-            "Move this endpoint to HTTPS as soon as the upstream "
-            "supports it; until then, treat any data it returns as "
-            "coming from an untrusted network boundary."
-        )
-        return True
-    return False
-
-
-_warn_if_freehub_endpoint_is_plaintext(RUNTIME.freehub_base_url)
 
 if RUNTIME.notification_backoff_cap_seconds < RUNTIME.notification_backoff_base_seconds:
     raise ValueError(
@@ -408,7 +350,7 @@ if RUNTIME.notification_backoff_cap_seconds < RUNTIME.notification_backoff_base_
 # problem app.infra.config's lazy pattern exists to avoid. The composition
 # root (app.wiring.composition.compose) is the actual point that needs a
 # working shortener and validates them there instead, the same way it
-# calls get_api_id()/get_freehub_user_id() lazily rather than importing
+# calls get_api_id() lazily rather than importing
 # already-validated module-level constants.
 if RUNTIME.url_shortener_failure_mode not in {"fail_open", "fail_closed"}:
     raise ValueError(
@@ -418,7 +360,6 @@ if RUNTIME.url_shortener_failure_mode not in {"fail_open", "fail_closed"}:
 
 _known_workers = {
     "telegram",
-    "freehub",
     "classification_retry",
     "notification_retry",
     "user_notifications",

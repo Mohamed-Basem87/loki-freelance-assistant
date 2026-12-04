@@ -26,8 +26,6 @@ from app.infra.runtime_config import RUNTIME, RECOVERY, BASE_DIR
 from app.domain.categories.registry import enabled_categories
 import importlib as _importlib
 from app.adapters.sources.registry import register as register_source_factory
-from app.adapters.sources.freehub import FreeHubApiClient, FreeHubJobSource
-from app.adapters.sources.freehub_recovery import FreeHubDescriptionRecovery
 from app.adapters.sources.telegram import TelegramChannelJobSource
 from app.adapters.sources.neonize import (
     NeonizeChannelJobSource,
@@ -42,15 +40,11 @@ from app.adapters.sources.scraper_file import (
     ScraperFileClient,
     WuzzufFileJobSource,
 )
-from app.infra.runtime_config import JOB_SOURCES
-import app.services.freehub as freehub_logic
 from app.infra.config import (
-    FREEHUB_BASE_URL,
     TARGET_CHANNELS,
     get_api_id,
     get_api_hash,
     get_phone_number,
-    get_freehub_user_id,
     get_neonize_all_channels,
     get_neonize_all_groups,
     get_neonize_channel_ids,
@@ -155,14 +149,8 @@ def compose():
         raise RuntimeError("Missing required environment variable: DATABASE_URL")
     repository = PostgresRepository(database_url)
     state = JsonStateStore(_state_manager)
-    # NOTE: dedup deliberately resolves its own raw backend rather than
-    # receiving `state` here. `state` is the StateStore *port* facade
-    # (JsonStateStore), which only exposes the port's async surface; it
-    # has no `.run()` executor method. StateDedupStore expects the raw
-    # serialized backend (the same `app.services.state.state` StateManager
-    # singleton `state` itself wraps) so its `get_seen`/
-    # `set_seen`/etc. calls stay routed through that one serialized
-    # executor instead of raising AttributeError on first use.
+    # Cross-source claims use the raw serialized backend so check-and-claim
+    # stays atomic on the StateManager executor.
     dedup = StateDedupStore(_state_manager)
     parser_registry = get_parser_registry()
 
@@ -171,7 +159,7 @@ def compose():
             f"REJECTION_REASON_CATEGORY_ID references an unknown or disabled category: {RUNTIME.rejection_reason_category_id!r}"
         )
 
-    # Build shared HTTP transport for FreeHub sources (one connection pool).
+    # Build the shared HTTP transport used by outbound HTTP adapters.
     http_transport = AioHttpTransport()
 
     # URL shortener: reuses the same shared HTTP transport/connection pool
@@ -198,21 +186,6 @@ def compose():
     
 
 
-
-    def _freehub_factory(**overrides):
-        client = overrides.pop("http_client", None) or FreeHubApiClient(
-            base_url=FREEHUB_BASE_URL,
-            user_id=get_freehub_user_id(),
-            timeout=RUNTIME.http_timeout_seconds,
-            page_size=RUNTIME.freehub_page_size,
-            transport=http_transport,
-        )
-        return FreeHubJobSource(
-            poller=lambda: freehub_logic.poll_once(client=client),
-            marker=lambda job: freehub_logic.mark_project_seen(job),
-            http_client=client,
-            description_recovery=FreeHubDescriptionRecovery(client),
-        )
 
     def _telegram_channels_factory(**overrides):
         return TelegramChannelJobSource(
@@ -257,9 +230,7 @@ def compose():
             # Neonize is constructed once as a live session owner below;
             # it has no generic poll-mode source factory.
             continue
-        if _adapter is FreeHubJobSource:
-            register_source_factory(_cfg.id, _freehub_factory)
-        elif _adapter is TelegramChannelJobSource:
+        if _adapter is TelegramChannelJobSource:
             register_source_factory(_cfg.id, _telegram_channels_factory)
         elif _adapter in (
             LinkedInFileJobSource,

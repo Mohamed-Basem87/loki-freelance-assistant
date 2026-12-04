@@ -2,8 +2,8 @@
 Test-collection-time environment setup.
 
 app/core/config.py validates a full set of required production credentials
-(Telegram API/session, Gemini, Groq, bot token, target channels,
-FreeHub user id) eagerly at import time, and raises RuntimeError if
+(Telegram API/session, Gemini, Groq, bot token, target channels)
+eagerly at import time, and raises RuntimeError if
 any of them is missing. That's the right behavior for the *running
 bot* -- fail fast rather than start up half-configured -- but most of
 this project's own module graph transitively imports app.infra.config just
@@ -72,7 +72,6 @@ _TEST_ENV_DEFAULTS = {
     "BOT_TOKEN": "0000000000:test-bot-token-not-a-real-secret",
     "BOT_CHAT_ID": "10000000",
     "TARGET_CHANNEL_IDS": "-1000000000000",
-    "FREEHUB_USER_ID": "test-freehub-user-not-a-real-id",
     "URL_SHORTENER_DOMAIN": "http://test-shortener.invalid",
     "URL_SHORTENER_ENDPOINT": "/shorten",
 }

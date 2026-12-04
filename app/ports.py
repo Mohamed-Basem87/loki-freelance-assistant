@@ -55,32 +55,10 @@ class StateStore(ABC):
     async def get_last_message_id(self, channel_id): raise NotImplementedError
     @abstractmethod
     async def async_set_last_message_id(self, channel_id, message_id): raise NotImplementedError
-    @abstractmethod
-    async def get_freehub_pending(self, source): raise NotImplementedError
-    @abstractmethod
-    async def async_set_freehub_pending(self, source, values): raise NotImplementedError
-    @abstractmethod
-    async def get_freehub_backfill_page(self, source): raise NotImplementedError
-    @abstractmethod
-    async def async_set_freehub_backfill_page(self, source, page): raise NotImplementedError
-    @abstractmethod
-    async def claim_cross_source_project(self, project_id, job_uuid): raise NotImplementedError
 
 class DedupStore(ABC):
     @abstractmethod
     async def claim_cross_source_project(self, project_id: str, job_uuid: str) -> bool: raise NotImplementedError
-    @abstractmethod
-    async def get_seen(self, source: str) -> list[str]: raise NotImplementedError
-    @abstractmethod
-    async def set_seen(self, source: str, values: list[str]) -> None: raise NotImplementedError
-    @abstractmethod
-    async def get_pending(self, source: str) -> list[dict]: raise NotImplementedError
-    @abstractmethod
-    async def set_pending(self, source: str, values: list[dict]) -> None: raise NotImplementedError
-    @abstractmethod
-    async def get_backfill_page(self, source: str) -> int: raise NotImplementedError
-    @abstractmethod
-    async def set_backfill_page(self, source: str, page: int) -> None: raise NotImplementedError
 
 class JobRepository(ABC):
     """Semantic persistence port.

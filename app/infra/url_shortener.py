@@ -4,8 +4,7 @@ Every project URL is run through an internal shortener before the job
 row is ever created (see app.services.job_processor.process_job). This module
 owns the semantic contract for that call; the concrete HTTP mechanics
 stay behind the injected HttpTransport port (see app.ports.HttpTransport
-/ app.adapters.http.aiohttp.AioHttpTransport), exactly like FreeHub's
-client.
+/ app.adapters.http.aiohttp.AioHttpTransport).
 
 Contract with the upstream shortener service:
     POST {domain}{endpoint}

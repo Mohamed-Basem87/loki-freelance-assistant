@@ -26,8 +26,8 @@ delivery itself is deliberately **not** part of this process any more.
 3.  [Data Flow](#3-data-flow)
 4.  [Source Ingestion](#4-source-ingestion)
 5.  [Telegram Ingestion and Recovery](#5-telegram-ingestion-and-recovery)
-6.  [FreeHub Legacy Ingestion and Decommission Path](#6-freehub-legacy-ingestion-and-decommission-path)
-7.  [Direct Marketplace and Legacy Scrapers](#7-direct-marketplace-and-legacy-scrapers)
+6.  [Marketplace Scraping Architecture](#6-marketplace-scraping-architecture)
+7.  [Marketplace Scraper Pipeline](#7-marketplace-scraper-pipeline)
 8.  [Parsing, Normalization, and Identity](#8-parsing-normalization-and-identity)
 9.  [Classification Architecture](#9-classification-architecture)
 10. [LLM Subsystem](#10-llm-subsystem)
@@ -276,7 +276,6 @@ Job recovery      Guard/decision recovery
  retry)            do_not_notify)
 
 Telegram watermarks
-FreeHub seen state (legacy)
 Per-platform scraper cursors
 Cross-source identity claims
           |
@@ -295,9 +294,8 @@ job database.
 
 # 4. Source Ingestion
 
-Loki currently supports four ingestion families (Telegram, direct
-marketplace scrapers, legacy LinkedIn/Wuzzuf scraper snapshots, and WhatsApp
-via Neonize). FreeHub is retained only as a disabled legacy adapter.
+Loki currently supports three ingestion paths: Telegram, six independent
+marketplace scrapers, and WhatsApp via Neonize.
 
 ``` text
 Telegram channels
@@ -312,8 +310,9 @@ Common job model <----------+
       ^                     |
       |                     |
 Direct marketplaces        |
-(Mostaql/Kafiil/           |
- Freelancer/Nafezly)       |
+(Mostaql/Kafiil/Nafezly/   |
+ Freelancer/LinkedIn/      |
+ Wuzzuf)                   |
       |                     |
       v                     |
 In-container direct        |
@@ -323,7 +322,7 @@ snapshot                   |
       v                     |
 Per-site file adapter -----+
 
-Legacy LinkedIn / Wuzzuf
+LinkedIn / Wuzzuf
       |
       v
 In-container scraper -> JSON snapshot
@@ -344,22 +343,19 @@ classification and notification logic.
 
 -   **Telegram:** event-driven live ingestion plus durable startup
     recovery.
--   **Direct marketplaces (Mostaql, Kafiil, Freelancer, Nafezly):** each
+-   **Marketplace scrapers (Mostaql, Kafiil, Freelancer, Nafezly, LinkedIn,
+    Wuzzuf):** each
     platform has its own scraper module, settings, snapshot, durable
     cursor/pending state, and `JobSource` adapter. Mostaql/Kafiil/Nafezly
     use public HTML listings and detail pages; Freelancer uses its
-    documented public projects API. No platform depends on FreeHub and no
+    documented public projects API. Each uses its own site-specific scraper;
     one platform's failure stops another.
--   **LinkedIn/Wuzzuf:** separate in-container scrapers producing curated
-    JSON snapshots that file-backed adapters poll every 60 seconds. They
-    share the unified 60-second launcher tick; a 429/403 from either origin
+    The in-container scrapers produce curated JSON snapshots that their
+    file-backed adapters poll every 60 seconds. They share the unified
+    60-second launcher tick; a 429/403 from an origin
     triggers a persisted cooldown (5 minutes, doubling per consecutive hit,
     capped at 40 minutes, honoring `Retry-After`) instead of a hardcoded
     300-second gate.
--   **FreeHub (legacy, disabled by default):** HTTP polling with persisted
-    seen state and bounded recovery. The code and config entry remain for
-    rollback, but `config/project.json` sets `enabled: false`. See section
-    6 for the decommission path.
 -   **WhatsApp groups/chats (Neonize):** a dedicated live worker
     (`NeonizeChannelWorker`) driving the Neonize SDK: QR login on first
     run, joined-group discovery logged at connect time, bounded reconnect
@@ -385,7 +381,7 @@ classification and notification logic.
 ### Configuration
 
 Sources are configured in `config/project.json` under `job_sources` and
-selected/overridden in the environment (`JOB_SOURCES`, `FREEHUB_SOURCES`,
+selected/overridden in the environment (`JOB_SOURCES`,
 `JOB_SOURCE_<ID>_POLL_INTERVAL`, `JOB_SOURCE_<ID>_ENABLED`). A job source
 runs only when it is both `enabled` and present in `ENABLED_WORKERS`.
 
@@ -413,10 +409,9 @@ file-backed job sources resolve the same override, so the baseline relative
 `file_path` values keep working. Explicit absolute `file_path` values are
 always honored as written.
 
-The top-level `sources` entries are source profiles; entries with
-`freehub_source: false` remain available for source-label resolution but
-are excluded from the FreeHub polling list and rejected in
-`FREEHUB_SOURCES`.
+The top-level `sources` entries are source profiles. They define the valid
+marketplace labels that Telegram and WhatsApp chats can select through
+`CHANNEL_SOURCE_ROUTES`.
 
 The Neonize source is safe by default: `config/project.json` disables it
 and the default `ENABLED_WORKERS` does not include it, so no client is
@@ -569,115 +564,25 @@ on which history batches the SDK emits; this is not a completeness guarantee.
 
 ------------------------------------------------------------------------
 
-# 6. FreeHub Legacy Ingestion and Decommission Path
+# 6. Marketplace Scraping Architecture
 
-FreeHub is retained only for rollback. The direct Mostaql, Kafiil,
-Freelancer, and Nafezly scrapers are now the active ingestion path, and
-`config/project.json` sets the FreeHub job source to `enabled: false`. The
-adapter, API client, recovery helper, runtime settings, and tests remain
-intact so a deployment can be reverted by flipping that flag; they are not
-loaded while the source is disabled.
-
-The worker polls the configured endpoint, converts projects into Loki's
-common job model, and sends them through the same downstream pipeline as
-Telegram jobs.
-
-## 6.1 Polling flow
-
-``` text
-Timer
-  |
-  v
-FreeHub HTTP request
-  |
-  v
-Parse projects
-  |
-  v
-Compare persistent seen state
-  |
-  v
-New projects?
-  |
- +-+---------------+
- No                Yes
- |                  |
- v                  v
-Persist progress   Convert to common job
- / sleep              |
- |                    v
- +--------------> process_job()
-                      |
-                      v
-               Persist seen state
-                      |
-                      v
-                    Sleep
-                      |
-                      +--------> Timer
-```
-
-A project stays in FreeHub's durable pending queue until
-`process_job()` returns successfully; a `ClassificationPendingError`
-leaves it unseen so the retry sweeps own it rather than the poll loop.
-
-## 6.2 Bounded recovery
-
-FreeHub recovery is intentionally capped at **10 pages per pass**.
-
-``` text
-poll
- |
- v
-continue from persisted pagination state
- |
- v
-fetch page
- |
- v
-process unseen projects
- |
- v
-stop when caught up
- |
- v
-reset continuation state
-```
-
-Because FreeHub uses page/offset-style pagination, newly inserted
-projects can shift page boundaries. The 10-page bound therefore provides
-bounded backfill, not a mathematical guarantee of historical
-completeness. Durable project identity/deduplication is the real
-protection.
-
-## 6.3 Decommission path
-
-FreeHub is **not** deleted as part of the direct-source rollout. After the
-direct platforms have run in production long enough to prove stability:
-
-1.  Confirm each direct snapshot is advancing, each source worker is
-    healthy, and no platform has unexplained cursor growth or gaps.
-2.  Compare recent FreeHub output with direct output for the same platform
-    IDs to confirm identity/dedup behavior and notification coverage.
-3.  Record the decision and obtain explicit owner approval to remove the
-    legacy path.
-4.  Only then remove the `freehub` job-source entry, the FreeHub adapter
-    and recovery modules, FreeHub-only runtime fields/tests, and the
-    corresponding documentation. Do not delete shared state or history
-    that the direct sources still use.
-
-Until that approval, leave the disabled entry in place. It documents the
-rollback path and keeps configuration validation honest.
+Mostaql, Kafiil, Nafezly, Freelancer, LinkedIn, and Wuzzuf each have an
+independent scraper module, launcher entry, durable state, and JSON snapshot.
+The four direct scrapers share the bounded discovery and recovery pipeline;
+LinkedIn and Wuzzuf retain their own platform-specific extraction modules.
+All six snapshots are read by their matching file-backed `JobSource` and
+enter the same `process_job()` pipeline as channel messages. No external job
+aggregator is part of this ingestion architecture.
 
 ------------------------------------------------------------------------
 
-# 7. Direct Marketplace and Legacy Scrapers
+# 7. Marketplace Scraper Pipeline
 
-Four marketplaces run as independent direct sources: Mostaql, Kafiil,
-Freelancer, and Nafezly. LinkedIn and Wuzzuf remain independent modules on
-their original pipeline, but now share the same unified 60-second launcher
-tick. Politeness is per origin rather than a hardcoded interval: when
-LinkedIn or Wuzzuf returns `429`/`403` (or a `Retry-After`), the launcher
+All six marketplaces are independent scraper sources. Mostaql, Kafiil,
+Freelancer, and Nafezly share the common direct-source pipeline; LinkedIn and
+Wuzzuf use dedicated extraction modules. All six share the unified 60-second
+launcher tick. Politeness is per origin rather than a hardcoded interval:
+when a site returns `429`/`403` (or a `Retry-After`), the launcher
 persists a cooldown for that platform (5 minutes, doubling per consecutive
 hit, capped at 40 minutes) and skips it until the cooldown expires. A clean
 run clears the cooldown, so a throttled origin recovers automatically
@@ -1383,7 +1288,7 @@ Durable job / guard / audit state        Source progress state
              |                                    |
              v                                    v
           Postgres                      Persistent JSON state
-   (SQLAlchemy Core + psycopg)      (Telegram watermarks, FreeHub seen,
+   (SQLAlchemy Core + psycopg)      (Telegram watermarks, scraper cursors,
    migrations/postgres/*.sql         identity breadcrumbs)
 ```
 
@@ -1437,7 +1342,7 @@ JSON state holds source-specific progress that does not belong in the job
 database:
 
 -   Telegram per-channel watermarks.
--   FreeHub seen projects and pagination continuation.
+-   Per-platform scraper cursors and pending queues.
 -   Cross-source identity breadcrumbs.
 
 It is loaded at startup (`state.load()`) and persisted as the sources make
@@ -1509,8 +1414,7 @@ leaves work recoverable rather than lost.
 ``` text
 Failure class              Protection
 --------------             ------------------------------------------
-Source disconnect          Bounded reconnect (Telegram) / next poll
-                           (FreeHub)
+Source disconnect          Bounded reconnect (Telegram/WhatsApp) / next poll
 Missed Telegram messages    Durable watermark recovery, oldest->newest,
                            contiguous-head advance
 Scraper subprocess hang     Subprocess timeout (600s), JSON snapshot
@@ -1662,7 +1566,7 @@ environment (`.env`). Notable groups:
 ``` text
 LLM_PROVIDERS                          provider order
 GEMINI_API_KEY / GROQ_API_KEY ...      provider credentials
-JOB_SOURCES / FREEHUB_SOURCES          enabled sources
+JOB_SOURCES                            enabled sources
 JOB_SOURCE_<ID>_POLL_INTERVAL          per-source cadence
 ENABLED_WORKERS                        which workers to run
 TARGET_CHANNEL_IDS                     Telegram channels to ingest
@@ -1795,8 +1699,6 @@ classification / guard can select it
    this is incremental catch-up, not a full-history guarantee. Durable
    project identity and the pending queue are the real completeness
    protection.
--  FreeHub remains as a disabled rollback path until the direct sources
-   are proven in production and removal is explicitly approved.
 -  Telegram recovery caps at 2,000 messages per pass; a CAPPED pass
    is not proof of catch-up.
 -  Neonize processes history batches delivered by `HistorySyncEv`, but it
@@ -1818,9 +1720,8 @@ classification / guard can select it
 ``` text
 SOURCES
 Telegram (event-driven)
-Mostaql/Kafiil/Freelancer/Nafezly (direct per-site snapshots)
-LinkedIn/Wuzzuf (legacy scraper snapshots)
-FreeHub (disabled rollback path)
+Mostaql/Kafiil/Nafezly/Freelancer/LinkedIn/Wuzzuf (per-site snapshots)
+WhatsApp (live channel events and history batches)
         |
         v
 SHARED PIPELINE (process_job)
@@ -1846,10 +1747,8 @@ Node.js service** for user-facing delivery.
 
 -   **Runtime:** one structured-concurrency process (`TaskGroup`),
     independent source workers, retry sweeps, heartbeat, healthcheck.
--   **Sources:** Telegram (event-driven), Mostaql/Kafiil/Freelancer/Nafezly
-    (independent direct scrapers, one snapshot each), LinkedIn/Wuzzuf
-    (in-image scraper on the unified 60s tick with per-origin 429/403
-    cooldown), FreeHub (disabled rollback).
+-   **Sources:** Telegram and WhatsApp channels, plus six independent
+    marketplace scrapers with one snapshot each and per-origin cooldowns.
 -   **Classification:** 7 deterministic categories plus `full_stack`
     arbitration-only, with bounded LLM arbitration.
 -   **Guard:** fail-closed, durable terminal decisions, `full_stack`

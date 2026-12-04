@@ -79,7 +79,6 @@ def get_gemini_api_keys():
     return values
 def get_groq_api_key(): return _require_env("GROQ_API_KEY")
 def get_target_channels(): return _require_channel_ids("TARGET_CHANNEL_IDS")
-def get_freehub_user_id(): return _require_env("FREEHUB_USER_ID")
 
 def get_channel_source_routes():
     """Return per-chat marketplace routes, overridable as ``chat=source`` pairs."""
@@ -108,10 +107,6 @@ PHONE_NUMBER = os.getenv("PHONE_NUMBER")
 GEMINI_API_KEYS = [x.strip() for x in os.getenv("GEMINI_API_KEYS", "").split(",") if x.strip()]
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 TARGET_CHANNELS = _require_channel_ids("TARGET_CHANNEL_IDS") if os.getenv("TARGET_CHANNEL_IDS") else set()
-FREEHUB_USER_ID = os.getenv("FREEHUB_USER_ID")
-FREEHUB_BASE_URL = RUNTIME.freehub_base_url
-FREEHUB_POLL_INTERVAL = RUNTIME.freehub_poll_interval
-FREEHUB_PAGE_SIZE = RUNTIME.freehub_page_size
 SESSION_NAME = str(BASE_DIR / "sessions" / "telegram")
 NOTIFICATION_RETRY_INTERVAL = RUNTIME.notification_retry_interval
 

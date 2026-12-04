@@ -4,7 +4,7 @@ Classifier regression suite.
 This file intentionally imports ONLY app.domain.filters (and, transitively,
 app.domain.normalize) -- none of which touch app.infra.config -- so
 it can be collected and run with a bare `pytest`, with no .env file
-and no Telegram/Gemini/Groq/FreeHub credentials of any kind. A
+and no Telegram/Gemini/Groq credentials of any kind. A
 previous version of this file additionally imported
 app.llm.gemini.evaluate_job (unused by this file's own test cases,
 apparently a leftover from before the file was split), which

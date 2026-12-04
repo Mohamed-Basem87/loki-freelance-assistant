@@ -128,7 +128,6 @@ def test_ci_smoke_script_runs_clean(tmp_path):
     env = _base_env()
     env["NOTIFICATION_GUARD_ENABLED"] = "false"
     env["BOT_TOKEN"] = "123456789:test-placeholder"
-    env["FREEHUB_USER_ID"] = "test-placeholder"
 
     # No PYTHONPATH is set -- CI runs `python scripts/ci_smoke_test.py`
     # from the repo root with no PYTHONPATH, so this pins the script's

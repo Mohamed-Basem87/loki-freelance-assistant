@@ -1,8 +1,8 @@
 # Loki Freelance Assistant
 
 > A production-oriented freelance-job **ingestion, classification, and
-> notification-guard** node. It ingests from FreeHub, Telegram channels, and
-> a LinkedIn/Wuzzuf scraper, classifies jobs into reusable category
+> notification-guard** node. It ingests from six independent marketplace
+> scrapers and Telegram/WhatsApp channels, classifies jobs into reusable category
 > profiles, arbitrates ambiguous cases with Gemini/Groq, applies the
 > Notification Guard where required, persists the result to Postgres, and
 > publishes guard-approved jobs to a Redis stream for a separate
@@ -74,10 +74,9 @@ Shared infrastructure: Postgres (persistence) · Redis (stream hand-off) · Tail
     batches share the same parser and processing path. History batches are
     durably staged and replayed after failures or restarts; downtime recovery
     depends on which history batches the linked device supplies.
--   **FreeHub polling** through the FreeHub source adapter (Kafiil,
-    Freelancer, Mostaql, Nafezly).
--   **LinkedIn / Wuzzuf ingestion** from an in-container scraper that
-    writes a curated JSON snapshot on a fixed cadence.
+-   **Six independent marketplace scrapers** — Mostaql, Kafiil, Nafezly,
+    Freelancer, LinkedIn, and Wuzzuf. Each owns its module, durable state,
+    snapshot, and launcher entry.
 -   **English/Arabic normalization** before classification.
 -   **Tiered deterministic classification** using reusable category
     profiles.
@@ -124,8 +123,8 @@ The production dependency graph is assembled in `app/wiring/composition.py`.
           ▼                         ▼                         ▼
    Source adapters             Persistence              LLM/Guard
    ├─ Telegram channels        ├─ Postgres               ├─ Gemini
-   ├─ FreeHub                  ├─ JSON state             ├─ Groq
-   └─ LinkedIn/Wuzzuf          └─ Redis publish          └─ Guard
+   ├─ Six marketplace scrapers ├─ JSON state             ├─ Groq
+   └─ Telegram/WhatsApp        └─ Redis publish          └─ Guard
           │                         │                         │
           └─────────────────────────┼─────────────────────────┘
                                     ▼
@@ -171,19 +170,16 @@ this node:
 
 ## Source Ingestion
 
-Loki supports four ingestion families, all converging on the same
+Loki supports three ingestion paths, all converging on the same
 pipeline:
 
 -   **Telegram channels** — Telethon, live events plus durable startup
     recovery, bounded at **2,000 messages** per recovery pass.
--   **FreeHub** — HTTP polling with persisted seen state and bounded
-    backfill at **10 pages** per recovery pass.
--   **LinkedIn / Wuzzuf** — separate platform scrapers launched by
-    `scraper/scraper.py`. LinkedIn writes
-    `database/scraper/linkedin_jobs.json` and Wuzzuf writes
-    `database/scraper/wuzzuf_jobs.json`; each matching file adapter
-    reads only its platform's snapshot. Both run **inside the container**
-    on the unified 60-second launcher tick. A `429`/`403` (or
+-   **Marketplace scrapers** — six independent scrapers launched by
+    `scraper/scraper.py`. Each writes its own snapshot under
+    `database/scraper/`; the matching file adapter reads only that
+    platform's snapshot. They run **inside the container** on the unified
+    60-second launcher tick. A `429`/`403` (or
     `Retry-After`) puts that platform into a persisted per-origin cooldown
     (5 minutes, doubling per consecutive hit up to 40 minutes), so a site
     pushing back is throttled automatically instead of hammered.
@@ -328,8 +324,8 @@ errors                  (append-only error log)
 schema_migrations
 ```
 
-Telegram watermarks, FreeHub seen state, and source identity/dedup state
-are additionally persisted in JSON:
+Telegram watermarks and source identity/dedup state are additionally
+persisted in JSON:
 
 ``` text
 database/state.json
@@ -375,13 +371,6 @@ Telegram startup/recovery has a hard maximum of **2,000 messages per
 recovery pass**. Reaching the cap is not proof of catch-up: a `CAPPED`
 pass keeps the channel's live barrier closed until a later pass completes.
 
-### FreeHub recovery
-
-FreeHub backfill is intentionally capped at **10 pages** per bounded
-recovery operation. Because FreeHub uses page/offset pagination, this is a
-resource bound rather than a historical-completeness guarantee; durable
-project identity/dedup provides the real protection.
-
 ### Scraper scheduler
 
 The in-container scraper scheduler runs a single scrape immediately, then
@@ -409,9 +398,6 @@ retrying indefinitely.
 -   Notification URLs are validated before being used as buttons.
 -   Secrets are supplied through configuration/environment rather than
     job data.
--   FreeHub currently uses HTTP because that upstream transport is
-    intentional. This remains a transport security boundary and should be
-    revisited if the upstream offers HTTPS.
 
 ## Installation
 
@@ -422,7 +408,6 @@ retrying indefinitely.
 -   Redis (reachable; hosted on the other node in production)
 -   Telegram API ID/hash and a Telethon user account
 -   Gemini API key(s) and/or Groq API key
--   FreeHub user ID/configuration
 -   URL shortener domain/endpoint
 
 ### Local setup
@@ -489,8 +474,7 @@ The suite covers major areas including:
 -   Postgres persistence, migrations, and normalization
 -   job identity/deduplication and cross-source identity
 -   Telegram lifecycle, recovery, and reconnection
--   FreeHub polling/backfill
--   LinkedIn/Wuzzuf scraper file source and scheduler
+-   six marketplace scraper file sources and scheduler
 -   Redis publish/replay and notification DTO shape
 -   URL shortening
 -   JSON state recovery
@@ -528,7 +512,7 @@ app/
 │   ├── http/
 │   ├── parsers/
 │   ├── repositories/    # Postgres repository + migration runner
-│   ├── sources/         # freehub, telegram, neonize, scraper_file
+│   ├── sources/         # telegram, neonize, scraper_file
 │   ├── state/           # JSON state + dedup adapters
 │   └── streams/         # Redis stream publisher
 ├── domain/              # pure domain logic
@@ -588,16 +572,12 @@ Loki favors:
 These are documented engineering considerations, not reasons to remove the
 intentional design bounds above:
 
-1.  **FreeHub offset pagination:** page-number continuation can be affected
-    by newly inserted upstream projects. Stable cursors would be
-    preferable if the upstream provides them; otherwise bounded overlap
-    plus existing identity deduplication is the safer future improvement.
-2.  **Redis delivery is at-least-once:** the downstream service must
+1.  **Redis delivery is at-least-once:** the downstream service must
     deduplicate on `Job UUID`. Any change to the published DTO fields
     (`NOTIFICATION_DTO_FIELDS`) is a contract change for that service.
-3.  **Architecture documentation:** keep diagrams and examples
+2.  **Architecture documentation:** keep diagrams and examples
     synchronized with the current adapter/registry structure.
-4.  **Time representation:** prefer explicit UTC-aware timestamps for new
+3.  **Time representation:** prefer explicit UTC-aware timestamps for new
     persistence/retry fields.
 
 ## License

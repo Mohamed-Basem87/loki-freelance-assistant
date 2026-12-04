@@ -5,7 +5,7 @@ how Docker HEALTHCHECK works), so it cannot inspect the running
 application's event loop directly. Before this module existed, the
 only signal it had was "is the SQLite file readable and structurally
 intact", which says nothing about whether the actual asyncio workers
-(FreeHub polling, classification retries, notification retries) are
+(source polling, classification retries, notification retries) are
 still alive and making progress -- a hung event loop or a worker task
 that silently died still leaves the database perfectly readable.
 

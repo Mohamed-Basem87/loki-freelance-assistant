@@ -11,7 +11,7 @@
 #
 # Usage:
 #   ./scripts/test.sh            # install deps + run the full suite
-#   ./scripts/test.sh -k freehub # extra args are passed to pytest
+#   ./scripts/test.sh -k scraper # extra args are passed to pytest
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 

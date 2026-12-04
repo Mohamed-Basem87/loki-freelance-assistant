@@ -24,8 +24,8 @@ class ClassificationPendingError(RuntimeError):
 # (the *backoff* applied after a real failure): the lease only needs to
 # outlast one LLM arbitration call, not a full retry cycle. It exists so
 # that a crash mid-attempt self-heals instead of leaving the row claimed
-# forever, while still being long enough that the FreeHub re-discovery
-# path and classification_retry_loop cannot both win the same claim.
+# forever, while still being long enough that source rediscovery and the
+# classification retry loop cannot both win the same claim.
 CLASSIFICATION_CLAIM_LEASE_SECONDS = 120
 
 
@@ -70,7 +70,7 @@ def _make_job_uuid(source: str, job_id: str) -> str:
 
 # Cross-source dedup is persisted and claimed atomically by
 # app.services.state.StateManager.  The state executor serializes the
-# check-and-claim operation, so FreeHub and Telegram cannot both win
+# check-and-claim operation, so concurrent source workers cannot both win
 # for the same project when they arrive concurrently.
 
 
@@ -480,19 +480,13 @@ async def process_job(job: dict, job_id: str, identity_source: str = None):
             # created. Keep it recoverable and rerun classification --
             # but only once its persisted backoff window has elapsed.
             #
-            # Regression fix (audit finding P1-3): FreeHub keeps a
-            # project in its own durable pending queue until it is
-            # explicitly marked seen, which only happens after
-            # process_job() returns successfully (see
-            # app.wiring.source_worker.SourceWorker.run()). A project stuck
-            # here as Pending/LLM Error therefore gets re-submitted to
-            # process_job() on *every* FreeHub poll (every
-            # freehub_poll_interval, e.g. 60s) -- entirely independent
-            # of, and much more frequently than, the dedicated
+            # Source workers may re-submit a job stuck here as
+            # Pending/LLM Error whenever it reappears in their input.
+            # That can happen more frequently than the dedicated
             # classification_retry_loop sweep (every
             # notification_retry_interval, e.g. 300s). Before this
-            # check, every one of those FreeHub-triggered
-            # reprocessing attempts fell straight through to a fresh,
+            # check, every source-triggered reprocessing attempt fell
+            # straight through to a fresh,
             # real LLM call, so a provider outage or quota exhaustion
             # multiplied into repeated real requests, repeated
             # failures, and repeated DB writes for the same job far
@@ -501,15 +495,14 @@ async def process_job(job: dict, job_id: str, identity_source: str = None):
             # row) means only the row's own persisted schedule -- set
             # once, at the point of failure below -- decides when the
             # next real attempt happens, regardless of which caller
-            # (FreeHub rediscovery or the retry loop) re-invoked
+            # (source rediscovery or the retry loop) re-invoked
             # process_job() for it.
             #
             # This same backoff check used to be a plain read of the
             # persisted "not before" timestamp, with no atomic claim
             # over the gap between that read and the real LLM call
-            # further below. FreeHub rediscovery (every
-            # freehub_poll_interval) and classification_retry_loop
-            # (every notification_retry_interval) are two independent
+            # further below. Source rediscovery and
+            # classification_retry_loop are two independent
             # callers of process_job() for the *same* job_uuid, so
             # once the backoff window elapsed both could observe it
             # eligible and both proceed to call the LLM provider for
@@ -658,7 +651,7 @@ async def process_job(job: dict, job_id: str, identity_source: str = None):
 
     # Claim the canonical project ID after the durable job row has
     # been created. The claim itself is atomic inside StateManager's
-    # single-worker executor, so concurrent FreeHub/Telegram calls
+    # single-worker executor, so concurrent source calls
     # cannot both win.
     #
     # The state claim is idempotent for the same job_uuid, so an
@@ -767,7 +760,7 @@ async def process_job(job: dict, job_id: str, identity_source: str = None):
             # See the "Classification Retry Not Before" check above:
             # this is what actually paces retries to
             # notification_retry_interval regardless of how often a
-            # source's own rediscovery (e.g. FreeHub polling) re-
+            # source's own rediscovery re-
             # surfaces this same still-pending job in the meantime.
             retry_not_before = time.time() + RUNTIME.notification_retry_interval
             await logger.update_job(job_uuid, final_decision=final_decision, decision_reason=decision_reason, category_id=None, category_selection_method="", category_candidates=", ".join(candidate_ids), classification_retry_not_before=datetime.fromtimestamp(retry_not_before, tz=timezone.utc), save=True)

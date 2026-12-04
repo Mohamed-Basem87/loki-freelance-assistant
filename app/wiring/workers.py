@@ -108,8 +108,6 @@ def default_registry(runtime=None):
     enabled = set(RUNTIME.enabled_workers)
     # Exactly one canonical production implementation per source
     # (architectural invariant, audited requirement):
-    #   - FreeHub runs exclusively through FreeHubJobSource on the generic
-    #     SourceWorker. There is no separate hand-rolled FreeHub worker.
     #   - Telegram's single implementation is TelegramChannelJobSource
     #     (app.adapters.sources.telegram); app.handlers.telegram is a thin
     #     compatibility re-export of it. That one implementation has two
@@ -173,8 +171,7 @@ def default_registry(runtime=None):
 
     # Generalized duplicate-registration guard (audit finding), extending
     # the Telegram-specific check above to every adapter: two JOB_SOURCES
-    # entries that resolve to the same adapter class (most notably two
-    # entries both wired to FreeHubJobSource) would each get their own
+    # entries that resolve to the same adapter class would each get their own
     # SourceWorker polling loop below, both driving the same underlying
     # adapter/API against the same upstream source -- silently
     # double-ingesting it, exactly the same class of bug as running both

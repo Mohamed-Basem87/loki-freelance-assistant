@@ -102,7 +102,7 @@ def test_file_source_config_reads_platform_specific_snapshots():
         assert {cfg.id: cfg.enabled for cfg in JOB_SOURCES}[source_id] is True
     assert intervals["linkedin"] == 300
     assert intervals["wuzzuf"] == 300
-    assert {cfg.id: cfg.enabled for cfg in JOB_SOURCES}["freehub"] is False
+    assert {cfg.id: cfg.enabled for cfg in JOB_SOURCES}["mostaql"] is True
 
 
 def test_freelancer_source_is_its_own_job_source():

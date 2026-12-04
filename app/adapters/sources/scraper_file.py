@@ -2,8 +2,8 @@
 
 Every direct platform scraper writes its own snapshot of already-normalized
 records (title, description, raw_text, source, url, company). Each adapter
-reads only its platform's file and feeds records through the normal pipeline
-exactly like FreeHub: poll() -> normalize() -> process_job -> mark_seen.
+reads only its platform's file and feeds records through the normal pipeline:
+poll() -> normalize() -> process_job -> mark_seen.
 
 One concrete subclass per platform so each is its own JobSource (its own
 worker, its own toggle, its own identity_source). A single class registered

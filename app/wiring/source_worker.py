@@ -8,7 +8,7 @@ from app.infra.heartbeat import liveness, STATE_ALIVE
 # long-running job processing. The healthcheck flags a critical "alive"
 # worker as stale/hung when its last beat is older than 3 *
 # heartbeat_interval (45s at the default 15s cadence). A legitimate
-# process_job() call (FreeHub poll -> many jobs -> classification ->
+# process_job() call (source poll -> many jobs -> classification ->
 # multiple LLM attempts -> persistence -> notification) can exceed that
 # window, so the worker must beat during active processing as well as
 # during idle sleep.
@@ -57,7 +57,7 @@ class SourceWorker(Worker):
         if self.recovery is not None:
             await self.recovery.recover()
         # Report per-worker liveness so a healthy global heartbeat cannot
-        # mask a dead FreeHub/source polling worker (see app/core/heartbeat.py).
+        # mask a dead source polling worker (see app/core/heartbeat.py).
         liveness.beat(self.source.id, STATE_ALIVE)
         while True:
             try:

@@ -22,7 +22,7 @@ import pytest
 
 import app.services.job_processor as jp
 import app.services.state as state_module
-from app.adapters.state.json import JsonStateStore
+from app.adapters.state.dedup import StateDedupStore
 from app.services.state import StateManager
 
 from tests._business_node_fakes import (
@@ -44,7 +44,7 @@ def isolated_dedup(tmp_path, monkeypatch):
     monkeypatch.setattr(state_module, "STATE_FILE", fake_state_file)
     manager = StateManager()
     manager.load()
-    return JsonStateStore(manager)
+    return StateDedupStore(manager)
 
 
 @pytest.fixture()
