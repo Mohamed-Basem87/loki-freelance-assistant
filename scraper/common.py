@@ -156,7 +156,7 @@ _ENGLISH_UNIT_ALIASES = {
 _ENGLISH_RELATIVE = re.compile(
     r"(?P<count>\d+(?:[.,]\d+)?|an?|one)\s*"
     r"(?P<unit>second|sec|minute|min|hour|hr|day|week|month|year)s?\s*"
-    r"(?:ago|old)",
+    r"(?:ago|old)?",
     re.IGNORECASE,
 )
 
@@ -194,6 +194,7 @@ _ARABIC_DUAL_UNITS = (
     ("اسبوعين", "week", 2),
     ("شهرين", "month", 2),
     ("سنتين", "year", 2),
+    ("عامين", "year", 2),
 )
 
 _ARABIC_NUMBER_WORDS = {
@@ -239,7 +240,7 @@ def _normalize_arabic_digits(text):
 
 def _relative_seconds(text, now):
     """Parse an English relative label; return age seconds or None."""
-    match = _ENGLISH_RELATIVE.search(text)
+    match = _ENGLISH_RELATIVE.fullmatch(text.strip())
     if not match:
         return None
     raw = match.group("count").lower()
@@ -905,7 +906,7 @@ async def fetch_detail_with_backoff(session, url, platform, semaphore, request, 
             await asyncio.sleep(wait_time)
 
 
-def _merge_output_snapshot(filename, records, limit=1000):
+def _merge_output_snapshot(filename, records, limit=1000, stale_urls=()):
     """Merge new records into the existing snapshot, newest first.
 
     The legacy pipeline used to overwrite the whole snapshot every run. That
@@ -923,11 +924,14 @@ def _merge_output_snapshot(filename, records, limit=1000):
         existing = []
     new_records = [record for record in records if isinstance(record, dict)]
     new_urls = {record.get("url") for record in new_records if record.get("url")}
+    stale_urls = {str(url) for url in stale_urls if url}
     merged = list(new_records)
     merged.extend(
         record
         for record in existing
-        if isinstance(record, dict) and record.get("url") not in new_urls
+        if isinstance(record, dict)
+        and record.get("url") not in new_urls
+        and record.get("url") not in stale_urls
     )
     if limit and limit > 0:
         merged = merged[:limit]
@@ -954,12 +958,17 @@ async def run_platform_pipeline(platform, discover, fetch_details, output_file, 
         return []
 
     seen_keys = load_seen_keys(seen_file)
-    # Compute seen keys from the full discovered set (including stale cards)
-    # so an old listing is not re-evaluated on every poll just because we are
-    # about to drop it below.
+    # Track all discovered keys, including stale cards, before filtering.
     _, updated_seen_keys = report_new_jobs(discovered, seen_keys)
     filtered = filter_before_details(discovered)
-    filtered, stale_dropped = filter_fresh_jobs(filtered)
+    freshness_now = time.time()
+    stale_urls = {
+        job.get("Link")
+        for job in filtered
+        if is_job_stale(job.get("Posted", job.get("posted", "")), now=freshness_now)
+        and job.get("Link")
+    }
+    filtered, stale_dropped = filter_fresh_jobs(filtered, now=freshness_now)
     if stale_dropped:
         print(
             f"[{platform}] Freshness cutoff: dropped {stale_dropped} "
@@ -976,8 +985,10 @@ async def run_platform_pipeline(platform, discover, fetch_details, output_file, 
         return []
 
     output_records = to_output_schema(detailed)
-    if output_records:
-        merged = _merge_output_snapshot(output_file, output_records)
+    if output_records or stale_urls:
+        merged = _merge_output_snapshot(
+            output_file, output_records, stale_urls=stale_urls
+        )
         save_results(merged, output_file)
     else:
         print(

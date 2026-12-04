@@ -610,7 +610,8 @@ class DirectScraper:
         current = float(now())
         known = self._known_ids(state)
         new_cards = []
-        stale_ids = []
+        stale_cards = []
+        stale_card_ids = set()
         pages_fetched = 0
         page_cache = {}
         cursor_updates = {}
@@ -636,21 +637,23 @@ class DirectScraper:
         def collect(cards):
             found = []
             for card in cards:
-                if card["id"] in known:
-                    continue
-                known.add(card["id"])
-                # Drop confidently-old listings before they cost a detail
-                # request or enter the snapshot. The id is still recorded so
-                # the catch-up cursor can walk past history instead of
-                # rediscovering the same stale cards every cycle.
-                if is_job_stale(
+                stale = is_job_stale(
                     card.get("posted"),
                     now=current,
                     max_age_days=self.max_job_age_days,
-                ):
-                    stale_ids.append(card["id"])
-                    metrics["stale_skipped"] += 1
+                )
+                if stale:
+                    # Recheck stale listings even when their id is already in
+                    # durable state. This lets catch-up retire entries that
+                    # were written to a snapshot before the freshness cutoff.
+                    if card["id"] not in stale_card_ids:
+                        stale_cards.append(card)
+                        stale_card_ids.add(card["id"])
+                        metrics["stale_skipped"] += 1
                     continue
+                if card["id"] in known:
+                    continue
+                known.add(card["id"])
                 found.append(card)
                 new_cards.append(card)
             return found
@@ -732,7 +735,7 @@ class DirectScraper:
             "discover",
             pages=pages_fetched,
             new=len(new_cards),
-            stale_skipped=len(stale_ids),
+            stale_skipped=len(stale_cards),
             catchup_page=cursor_updates.get("catchup_page"),
             catchup_age_s=_format_seconds(
                 current - float(state.get("last_catchup_at") or 0.0)
@@ -741,7 +744,7 @@ class DirectScraper:
                 current - float(state.get("last_success_at") or 0.0)
             ),
         )
-        return new_cards, cursor_updates, stale_ids
+        return new_cards, cursor_updates, stale_cards
 
     # ------------------------------------------------------------------
     # details
@@ -853,16 +856,21 @@ class DirectScraper:
     # ------------------------------------------------------------------
     # snapshot
     # ------------------------------------------------------------------
-    def _merge_snapshot(self, successes):
+    def _merge_snapshot(self, successes, stale_urls=()):
         existing = load_snapshot(self.output_file)
         new_urls = {record["url"] for _, record in successes}
+        stale_urls = {str(url) for url in stale_urls if url}
         merged = [record for _, record in successes]
         merged.extend(
-            record for record in existing if record.get("url") not in new_urls
+            record
+            for record in existing
+            if record.get("url") not in new_urls
+            and record.get("url") not in stale_urls
         )
         if self.snapshot_max_records > 0:
             merged = merged[: self.snapshot_max_records]
-        atomic_write_json(self.output_file, merged)
+        if merged != existing:
+            atomic_write_json(self.output_file, merged)
         return len(merged)
 
     # ------------------------------------------------------------------
@@ -916,7 +924,7 @@ class DirectScraper:
         )
 
         try:
-            new_cards, cursor_updates, stale_ids = await self._discover(
+            new_cards, cursor_updates, stale_cards = await self._discover(
                 state,
                 budget=budget,
                 metrics=metrics,
@@ -926,10 +934,22 @@ class DirectScraper:
             )
 
             pending_by_id = {}
+            stale_ids = {self._card_id(card) for card in stale_cards}
             for item in state.get("pending") or []:
                 if isinstance(item, dict):
                     card_id = self._card_id(item)
                     if card_id:
+                        if card_id in stale_ids:
+                            continue
+                        if is_job_stale(
+                            item.get("posted"),
+                            now=current,
+                            max_age_days=self.max_job_age_days,
+                        ):
+                            stale_ids.add(card_id)
+                            stale_cards.append(item)
+                            metrics["stale_skipped"] += 1
+                            continue
                         pending_by_id[card_id] = dict(item)
             for card in new_cards:
                 card_id = card["id"]
@@ -1001,8 +1021,9 @@ class DirectScraper:
             # write fails, the exception propagates and no state is saved,
             # so the same jobs are rediscovered/retried next cycle.
             snapshot_size = None
-            if successes:
-                snapshot_size = self._merge_snapshot(successes)
+            stale_urls = {card.get("url") for card in stale_cards if card.get("url")}
+            if successes or stale_urls:
+                snapshot_size = self._merge_snapshot(successes, stale_urls=stale_urls)
 
             seen = [str(value) for value in state.get("seen") or []]
             seen_set = set(seen)

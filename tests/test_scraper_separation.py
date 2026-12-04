@@ -196,6 +196,13 @@ def test_platform_pipeline_drops_stale_listings_but_marks_them_seen(tmp_path):
 
         output = tmp_path / "wuzzuf.json"
         seen = tmp_path / "wuzzuf-seen.json"
+        output.write_text(
+            json.dumps([
+                {"url": "https://wuzzuf.example/jobs/2", "title": "Old Job"},
+                {"url": "https://wuzzuf.example/jobs/3", "title": "Other History"},
+            ]),
+            encoding="utf-8",
+        )
         records = await run_platform_pipeline(
             "Wuzzuf", discover, details, output, seen
         )
@@ -204,6 +211,10 @@ def test_platform_pipeline_drops_stale_listings_but_marks_them_seen(tmp_path):
         assert detailed_links == ["https://wuzzuf.example/jobs/1"]
         assert [record["url"] for record in records] == [
             "https://wuzzuf.example/jobs/1"
+        ]
+        assert [record["url"] for record in json.loads(output.read_text(encoding="utf-8"))] == [
+            "https://wuzzuf.example/jobs/1",
+            "https://wuzzuf.example/jobs/3",
         ]
         # ... but the stale id is recorded as seen so it is not re-evaluated.
         assert load_seen_keys(seen) == {

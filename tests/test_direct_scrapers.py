@@ -255,13 +255,15 @@ def test_parse_posted_age_seconds_handles_marketplace_formats():
     assert parse_posted_age_seconds("2 days ago", now) == 172800
     assert parse_posted_age_seconds("an hour ago", now) == 3600
     assert parse_posted_age_seconds("5 mins ago", now) == 300
+    assert parse_posted_age_seconds("30 mins", now) == 1800
     # Arabic relative labels, including Arabic-Indic digits and the dual form.
     assert parse_posted_age_seconds("منذ 3 أيام", now) == 259200
     assert parse_posted_age_seconds("منذ ٣ أيام", now) == 259200
     assert parse_posted_age_seconds("منذ يومين", now) == 172800
+    assert parse_posted_age_seconds("منذ عامين", now) == 2 * 365 * 24 * 60 * 60
     assert parse_posted_age_seconds("منذ 5 دقائق", now) == 300
     # Unknown / unparseable values stay unknown so the job is kept.
-    for value in ("", None, "N/A", "-", "soonish"):
+    for value in ("", None, "N/A", "-", "soonish", "unknown 1 year ago?"):
         assert parse_posted_age_seconds(value, now) is None
 
 
@@ -356,6 +358,34 @@ def test_stale_cards_are_skipped_but_recorded_seen(tmp_path):
     assert state["pending"] == []
 
 
+def test_stale_known_card_is_removed_from_existing_snapshot(tmp_path):
+    scraper = _listing_scraper(
+        tmp_path,
+        max_catchup_pages=0,
+        max_job_age_days=7,
+        posted_by_id={"1": "10 days ago"},
+    )
+    Path(scraper.output_file).write_text(
+        json.dumps([{"url": "https://example.invalid/project/1", "title": "Old"}]),
+        encoding="utf-8",
+    )
+    atomic_write_json(
+        scraper.state_file,
+        {"seen": ["1"], "pending": [], "catchup_page": 2},
+    )
+    fetcher = FakeFetcher(_page_listing({1: [1]}))
+
+    result = asyncio.run(
+        scraper.run(fetcher=fetcher, now=lambda: 1000.0, sleep=SleepRecorder())
+    )
+
+    assert result["new"] == 0
+    assert result["stale_skipped"] == 1
+    assert result["persisted"] == 0
+    assert fetcher.calls == ["https://example.invalid/list?page=1"]
+    assert json.loads(Path(scraper.output_file).read_text(encoding="utf-8")) == []
+
+
 def test_catchup_runs_even_when_page_one_has_no_new_cards(tmp_path):
     scraper = _listing_scraper(
         tmp_path,
@@ -389,7 +419,7 @@ def test_snapshot_failure_does_not_advance_seen_or_cursor(tmp_path):
     scraper = _listing_scraper(tmp_path, max_catchup_pages=0)
     fetcher = FakeFetcher(_page_listing({1: [1]}))
 
-    def fail_snapshot(_successes):
+    def fail_snapshot(_successes, **_kwargs):
         raise OSError("disk full")
 
     scraper._merge_snapshot = fail_snapshot
