@@ -1014,6 +1014,77 @@ def test_profile_fallback_stops_when_budget_is_exhausted(tmp_path):
     assert result["blocked_until"] == 1000.0 + BLOCKED_403_SECONDS
 
 
+def test_http_client_restores_saved_profile_and_ignores_invalid():
+    session = _ProfileSession({"chrome136": _html("<html>real page</html>")})
+    client = DirectHttpClient(session=session)
+
+    client.set_preferred_impersonation("chrome136")
+    assert client.preferred_impersonation == "chrome136"
+    response = asyncio.run(client.get("https://example.invalid/"))
+    assert response.status == 200
+    assert session.calls == ["chrome136"]
+
+    # An unknown/legacy profile is ignored rather than breaking the client.
+    client.set_preferred_impersonation("netscape")
+    assert client.preferred_impersonation == "chrome136"
+
+
+def test_successful_fallback_profile_is_persisted_and_reused(tmp_path):
+    scraper = _listing_scraper(
+        tmp_path, inline=True, max_catchup_pages=0, max_forward_pages=1
+    )
+    first_session = _ProfileSession(
+        {
+            "chrome": _html("Just a moment...", status=403),
+            "chrome136": _html(json.dumps([1])),
+        }
+    )
+    first_client = DirectHttpClient(session=first_session)
+    first = asyncio.run(
+        scraper.run(client=first_client, now=lambda: 1000.0, sleep=SleepRecorder())
+    )
+    assert first["persisted"] == 1
+    assert first_session.calls == ["chrome", "chrome136"]
+    state = load_state(scraper.state_file, "Example")
+    assert state["http_impersonation"] == "chrome136"
+
+    second_session = _ProfileSession(
+        {
+            "chrome": _html("Just a moment...", status=403),
+            "chrome136": _html(json.dumps([2])),
+        }
+    )
+    second_client = DirectHttpClient(session=second_session)
+    second = asyncio.run(
+        scraper.run(client=second_client, now=lambda: 1060.0, sleep=SleepRecorder())
+    )
+    assert second["persisted"] == 1
+    # The saved profile is used first, so no repeated challenge probe.
+    assert second_session.calls == ["chrome136"]
+
+
+def test_999_pauses_origin_with_long_cooldown(tmp_path):
+    scraper = _listing_scraper(
+        tmp_path, inline=True, max_catchup_pages=0, max_forward_pages=1
+    )
+    fetcher = FakeFetcher(lambda url: _html("refused", status=999))
+
+    result = asyncio.run(
+        scraper.run(fetcher=fetcher, now=lambda: 1000.0, sleep=SleepRecorder())
+    )
+
+    assert result["blocked_until"] == 1000.0 + BLOCKED_403_SECONDS
+    state = load_state(scraper.state_file, "Example")
+    assert "access-refused" in state["blocked_reason"]
+
+    # The paused origin is skipped without another request next cycle.
+    paused = asyncio.run(
+        scraper.run(fetcher=fetcher, now=lambda: 1100.0, sleep=SleepRecorder())
+    )
+    assert paused["skipped"] is True
+    assert len(fetcher.calls) == 1
+
+
 def test_cloudflare_522_pauses_origin_instead_of_failing(tmp_path):
     scraper = _listing_scraper(
         tmp_path, max_catchup_pages=0, max_forward_pages=1
