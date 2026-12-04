@@ -726,6 +726,15 @@ paths so writers and readers stay aligned.
 -   Transient failures get a bounded exponential backoff with jitter.
     `Retry-After` is honored and capped, and `429`/`403` pause the whole
     origin for the indicated (or conservative default) interval.
+-   Cloudflare-fronted origins are handled conservatively. A browser-fingerprint
+    challenge may be answered by trying the pinned `curl_cffi` profiles in
+    order (`chrome136`, `chrome133a`, `safari`) and reusing the first that
+    succeeds; this is a client-compatibility retry, not a challenge bypass.
+    Cloudflare edge/origin errors (`520`-`524`, e.g. `522` connection timed
+    out) are retried, then pause that origin for 10 minutes instead of failing
+    the run. An upstream `5xx` that escapes discovery/catch-up after retries
+    pauses the origin for the same interval, so one marketplace's outage
+    cannot mark the scheduler worker dead or flip the container to unhealthy.
 -   There is no CAPTCHA solving, access-control bypass, proxy/IP
     rotation, or other evasion. If a site refuses or rate-limits the
     client, processing pauses and the condition is logged; it is not

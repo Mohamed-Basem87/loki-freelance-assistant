@@ -82,7 +82,33 @@ BACKOFF_BASE_SECONDS = 2.0
 BACKOFF_CAP_SECONDS = 30.0
 BLOCKED_403_SECONDS = 1800.0
 BLOCKED_429_DEFAULT_SECONDS = 900.0
+# A Cloudflare edge/origin outage (520-524, incl. 522 "connection timed out")
+# is transient. Pause the origin for a while instead of failing the whole
+# scheduler run, which would mark the worker dead and flip the container to
+# unhealthy over one marketplace's downtime.
+BLOCKED_5XX_DEFAULT_SECONDS = 600.0
 MAX_RETRY_AFTER_SECONDS = 86_400.0
+
+# Cloudflare-fronted marketplaces can accept one curl_cffi browser fingerprint
+# and challenge another (during the Dec 2026 Nafezly incident the page served
+# 200 to chrome133a/safari while chrome136 got a challenge/5xx). Mirror the
+# Upwork workaround: try these profiles in order on a bot challenge and keep
+# the first one that works. This is a best-effort client-compatibility retry,
+# not a way around access controls.
+PINNED_IMPERSONATIONS = ("chrome136", "chrome133a", "safari")
+DEFAULT_IMPERSONATION = "chrome"
+CHALLENGE_STATUSES = (401, 403, 999)
+CHALLENGE_MARKERS = (
+    "just a moment",
+    "cf-chl",
+    "cf-browser-verification",
+    "attention required! | cloudflare",
+    "enable javascript and cookies",
+    "verify you are human",
+    "checking your browser",
+)
+TRANSIENT_HTTP_STATUSES = (408, 425, 500, 502, 503, 504, 520, 521, 522, 523, 524)
+CLOUDFLARE_UNAVAILABLE_STATUSES = (520, 521, 522, 523, 524)
 
 
 class BudgetExhausted(RuntimeError):
@@ -174,26 +200,65 @@ def coerce_response(raw):
 
 
 class DirectHttpClient:
-    """Small curl_cffi client used by the platform modules in production."""
+    """Small curl_cffi client used by the platform modules in production.
 
-    def __init__(self, headers=None):
-        if CurlCffiAsyncSession is None:  # pragma: no cover
-            raise RuntimeError(
-                "curl_cffi is required to run direct scrapers; install "
-                "requirements.txt or inject a fetcher."
-            )
+    Cloudflare-fronted marketplaces sometimes challenge one curl_cffi browser
+    fingerprint while serving another normally. On a challenge we retry the
+    pinned profiles in order and remember the first one that works, mirroring
+    the Upwork workaround. It is a client-compatibility retry only: there is
+    no CAPTCHA solving, proxy/IP rotation, or access-control bypass.
+    """
+
+    def __init__(self, headers=None, impersonations=None, session=None):
+        if session is None:
+            if CurlCffiAsyncSession is None:  # pragma: no cover
+                raise RuntimeError(
+                    "curl_cffi is required to run direct scrapers; install "
+                    "requirements.txt or inject a fetcher."
+                )
+            session = CurlCffiAsyncSession()
         self.headers = dict(headers or {})
-        self._session = CurlCffiAsyncSession()
+        self._session = session
+        self._impersonations = tuple(impersonations or PINNED_IMPERSONATIONS)
+        self._preferred = DEFAULT_IMPERSONATION
 
-    async def get(self, url):
+    @staticmethod
+    def _looks_challenged(response):
+        if response.status in CHALLENGE_STATUSES:
+            return True
+        head = (response.text or "")[:8000].lower()
+        return any(marker in head for marker in CHALLENGE_MARKERS)
+
+    async def _get_with(self, url, impersonation):
         raw = await self._session.get(
             url,
-            impersonate="chrome",
+            impersonate=impersonation,
             headers=self.headers or None,
             timeout=HTTP_TIMEOUT,
             allow_redirects=True,
         )
         return coerce_response(raw)
+
+    async def get(self, url):
+        response = await self._get_with(url, self._preferred)
+        if not self._looks_challenged(response):
+            return response
+
+        # The preferred profile was challenged. Try the pinned profiles in
+        # order; keep the first that is not challenged and reuse it next time.
+        for impersonation in self._impersonations:
+            if impersonation == self._preferred:
+                continue
+            candidate = await self._get_with(url, impersonation)
+            if self._looks_challenged(candidate):
+                continue
+            print(
+                f"[DirectHttpClient] profile fallback "
+                f"{self._preferred!r} -> {impersonation!r} for {url}"
+            )
+            self._preferred = impersonation
+            return candidate
+        return response
 
     async def aclose(self):
         close = getattr(self._session, "close", None)
@@ -545,7 +610,7 @@ class DirectScraper:
                     "access-refused",
                 )
 
-            if response.status in (408, 425, 500, 502, 503, 504):
+            if response.status in TRANSIENT_HTTP_STATUSES:
                 retry_after = parse_retry_after(
                     response.headers.get("retry-after"), now()
                 )
@@ -554,6 +619,16 @@ class DirectScraper:
                         response.status, retry_after, "upstream-unavailable"
                     )
                 if attempt >= MAX_TRANSIENT_RETRIES:
+                    # A Cloudflare edge/origin outage (520-524) is not our
+                    # fault and usually heals on its own. Pause this origin
+                    # instead of raising, so one marketplace's downtime cannot
+                    # fail the whole scheduler run and mark the worker dead.
+                    if response.status in CLOUDFLARE_UNAVAILABLE_STATUSES:
+                        raise OriginBlocked(
+                            response.status,
+                            BLOCKED_5XX_DEFAULT_SECONDS,
+                            "upstream-unavailable",
+                        )
                     raise HttpStatusError(response.status, url)
                 attempt += 1
                 delay = _jittered_backoff(attempt)
@@ -1243,6 +1318,37 @@ class DirectScraper:
                 "requests": metrics["requests"],
                 "blocked_until": state["blocked_until"],
             }
+
+        except HttpStatusError as exc:
+            if exc.status >= 500:
+                # Discovery/catch-up escaped with an upstream 5xx after
+                # retries. Pause this origin rather than failing the whole
+                # scheduler run; the next cycle resumes automatically.
+                state["blocked_until"] = current + BLOCKED_5XX_DEFAULT_SECONDS
+                state["blocked_reason"] = (
+                    f"upstream-unavailable (HTTP {exc.status})"
+                )
+                state["last_cycle_at"] = current
+                state["last_error"] = state["blocked_reason"]
+                atomic_write_json(self.state_file, state)
+                self._log(
+                    "origin_paused",
+                    status=exc.status,
+                    reason="upstream-unavailable",
+                    retry_after_s=_format_seconds(BLOCKED_5XX_DEFAULT_SECONDS),
+                )
+                return {
+                    "platform": self.platform,
+                    "request_error": state["blocked_reason"],
+                    "requests": metrics["requests"],
+                    "blocked_until": state["blocked_until"],
+                }
+            self._log(
+                "cycle_failed",
+                error=f"{type(exc).__name__}: {exc}",
+                requests=metrics["requests"],
+            )
+            raise
 
         except Exception as exc:
             self._log(

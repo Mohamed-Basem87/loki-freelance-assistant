@@ -10,6 +10,9 @@ from pathlib import Path
 import pytest
 
 from scraper.direct_common import (
+    BLOCKED_403_SECONDS,
+    BLOCKED_5XX_DEFAULT_SECONDS,
+    DirectHttpClient,
     DirectResponse,
     DirectScraper,
     HttpStatusError,
@@ -812,6 +815,130 @@ def test_transient_transport_error_is_retried_with_backoff(tmp_path):
     assert result["persisted"] == 1
     assert result["requests"] == 2
     assert len(sleeps.calls) == 1 and sleeps.calls[0] > 0
+
+
+class _ProfileSession:
+    """Async curl_cffi stand-in that keys responses off the profile."""
+
+    def __init__(self, responses):
+        self.responses = responses
+        self.calls = []
+        self.closed = False
+
+    async def get(self, url, impersonate=None, **kwargs):
+        self.calls.append(impersonate)
+        result = self.responses[impersonate]
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    async def close(self):
+        self.closed = True
+
+
+def test_http_client_falls_back_to_next_profile_on_challenge():
+    session = _ProfileSession(
+        {
+            "chrome": _html("Just a moment...", status=403),
+            "chrome136": _html("<html>real page</html>"),
+        }
+    )
+    client = DirectHttpClient(session=session)
+
+    response = asyncio.run(client.get("https://example.invalid/"))
+    assert response.status == 200
+    assert session.calls == ["chrome", "chrome136"]
+    # The working profile is remembered for every later request.
+    assert client._preferred == "chrome136"
+    asyncio.run(client.get("https://example.invalid/next"))
+    assert session.calls[-1] == "chrome136"
+
+
+def test_http_client_treats_challenge_page_as_challenged():
+    session = _ProfileSession(
+        {
+            "chrome": _html("<title>Just a moment...</title>", status=200),
+            "chrome136": _html("<html>real page</html>", status=200),
+        }
+    )
+    client = DirectHttpClient(session=session)
+
+    response = asyncio.run(client.get("https://example.invalid/"))
+    assert response.status == 200
+    assert "real page" in response.text
+    assert session.calls == ["chrome", "chrome136"]
+
+
+def test_http_client_returns_last_response_when_all_profiles_challenged():
+    session = _ProfileSession(
+        {
+            "chrome": _html("Just a moment...", status=403),
+            "chrome136": _html("Just a moment...", status=403),
+            "chrome133a": _html("Just a moment...", status=403),
+            "safari": _html("Just a moment...", status=403),
+        }
+    )
+    client = DirectHttpClient(session=session)
+
+    response = asyncio.run(client.get("https://example.invalid/"))
+    assert response.status == 403
+    assert session.calls == ["chrome", "chrome136", "chrome133a", "safari"]
+
+
+def test_cloudflare_522_pauses_origin_instead_of_failing(tmp_path):
+    scraper = _listing_scraper(
+        tmp_path, max_catchup_pages=0, max_forward_pages=1
+    )
+    fetcher = FakeFetcher(lambda url: _html("", status=522))
+
+    result = asyncio.run(
+        scraper.run(fetcher=fetcher, now=lambda: 1000.0, sleep=SleepRecorder())
+    )
+
+    # 522 is retried twice, then paused instead of raised.
+    assert result["requests"] == 3
+    assert result["blocked_until"] == 1000.0 + BLOCKED_5XX_DEFAULT_SECONDS
+    state = load_state(scraper.state_file, "Example")
+    assert state["blocked_until"] == 1000.0 + BLOCKED_5XX_DEFAULT_SECONDS
+    assert "upstream-unavailable" in state["blocked_reason"]
+
+    # The paused origin is skipped without a single request next cycle.
+    paused = asyncio.run(
+        scraper.run(fetcher=fetcher, now=lambda: 1100.0, sleep=SleepRecorder())
+    )
+    assert paused["skipped"] is True
+    assert len(fetcher.calls) == 3
+
+
+def test_upstream_500_during_discovery_pauses_origin(tmp_path):
+    scraper = _listing_scraper(
+        tmp_path, max_catchup_pages=0, max_forward_pages=1
+    )
+    fetcher = FakeFetcher(lambda url: _html("upstream error", status=500))
+
+    result = asyncio.run(
+        scraper.run(fetcher=fetcher, now=lambda: 1000.0, sleep=SleepRecorder())
+    )
+
+    assert result["requests"] == 3
+    assert result["blocked_until"] == 1000.0 + BLOCKED_5XX_DEFAULT_SECONDS
+    state = load_state(scraper.state_file, "Example")
+    assert "HTTP 500" in state["blocked_reason"]
+
+
+def test_403_still_pauses_origin_with_long_cooldown(tmp_path):
+    scraper = _listing_scraper(
+        tmp_path, max_catchup_pages=0, max_forward_pages=1
+    )
+    fetcher = FakeFetcher(lambda url: _html("nope", status=403))
+
+    result = asyncio.run(
+        scraper.run(fetcher=fetcher, now=lambda: 1000.0, sleep=SleepRecorder())
+    )
+
+    assert result["blocked_until"] == 1000.0 + BLOCKED_403_SECONDS
+    state = load_state(scraper.state_file, "Example")
+    assert "access-refused" in state["blocked_reason"]
 
 
 def test_parse_retry_after_accepts_seconds_and_http_dates():
