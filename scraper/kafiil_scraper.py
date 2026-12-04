@@ -36,6 +36,9 @@ STATE_FILE = scraper_data_file("kafiil_seen_jobs_state.json")
 MAX_FORWARD_PAGES = 2
 MAX_CATCHUP_PAGES = 1
 CATCHUP_INTERVAL_SECONDS = 600.0
+# Do not backfill projects older than this, even while the catch-up cursor
+# is still walking the listing history (see common.is_job_stale).
+MAX_JOB_AGE_DAYS = 7.0
 MAX_DETAILS_PER_CYCLE = 10
 DETAIL_CONCURRENCY = 1
 DETAIL_PACING_SECONDS = 1.0
@@ -154,6 +157,7 @@ def build_scraper():
         max_forward_pages=MAX_FORWARD_PAGES,
         max_catchup_pages=MAX_CATCHUP_PAGES,
         catchup_interval_seconds=CATCHUP_INTERVAL_SECONDS,
+        max_job_age_days=MAX_JOB_AGE_DAYS,
         max_details_per_cycle=MAX_DETAILS_PER_CYCLE,
         detail_concurrency=DETAIL_CONCURRENCY,
         detail_pacing=DETAIL_PACING_SECONDS,

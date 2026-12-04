@@ -5,6 +5,9 @@ import json
 import os
 import random
 import re
+import time
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from urllib.parse import urljoin, urlparse
 
@@ -104,6 +107,284 @@ def scraper_data_dir():
 def scraper_data_file(name):
     """Path to one scraper runtime artifact inside :func:`scraper_data_dir`."""
     return scraper_data_dir() / name
+
+
+# ---------------------------------------------------------------------------
+# Freshness / maximum job age
+# ---------------------------------------------------------------------------
+# Every marketplace exposes a human-readable "posted" value on its listing
+# cards (ISO date, epoch seconds, or a relative "X ago" / "منذ X" string).
+# The snapshots deliberately keep only the normalized record (see
+# build_output_record), so the database has no posted date to filter on later.
+# The only place to enforce freshness is at discovery, before a stale listing
+# is turned into a job record.
+#
+# Default: 7 days. Aggressive backfill (especially the direct scrapers'
+# catch-up cursor) otherwise walks the entire listing history and delivers
+# days/months-old projects. Unknown/unparseable dates are ALWAYS kept -- a
+# parsing miss must never silently drop a real job.
+MAX_JOB_AGE_DAYS = 7.0
+
+_SECONDS_PER_UNIT = {
+    "second": 1,
+    "minute": 60,
+    "hour": 60 * 60,
+    "day": 24 * 60 * 60,
+    "week": 7 * 24 * 60 * 60,
+    # Relative marketplace labels round calendar months/years; 30/365 keep
+    # the cutoff conservative for an unchanged label.
+    "month": 30 * 24 * 60 * 60,
+    "year": 365 * 24 * 60 * 60,
+}
+
+_ENGLISH_UNIT_ALIASES = {
+    "sec": "second",
+    "secs": "second",
+    "seconds": "second",
+    "min": "minute",
+    "mins": "minute",
+    "minutes": "minute",
+    "hrs": "hour",
+    "hr": "hour",
+    "hours": "hour",
+    "days": "day",
+    "weeks": "week",
+    "months": "month",
+    "years": "year",
+}
+
+_ENGLISH_RELATIVE = re.compile(
+    r"(?P<count>\d+(?:[.,]\d+)?|an?|one)\s*"
+    r"(?P<unit>second|sec|minute|min|hour|hr|day|week|month|year)s?\s*"
+    r"(?:ago|old)",
+    re.IGNORECASE,
+)
+
+# Arabic relative labels ("منذ ٣ أيام", "منذ يومين", "منذ ساعة"). Longest /
+# plural forms first so the substring match picks the right unit.
+_ARABIC_UNITS = (
+    ("ثوان", "second"),
+    ("ثانية", "second"),
+    ("دقائق", "minute"),
+    ("دقيقة", "minute"),
+    ("ساعات", "hour"),
+    ("ساعة", "hour"),
+    ("أسابيع", "week"),
+    ("اسبوع", "week"),
+    ("أسبوع", "week"),
+    ("أيام", "day"),
+    ("ايام", "day"),
+    ("يوم", "day"),
+    ("أشهر", "month"),
+    ("اشهر", "month"),
+    ("شهور", "month"),
+    ("شهر", "month"),
+    ("سنوات", "year"),
+    ("سنين", "year"),
+    ("سنة", "year"),
+    ("عام", "year"),
+)
+
+_ARABIC_DUAL_UNITS = (
+    ("ثانيتين", "second", 2),
+    ("دقيقتين", "minute", 2),
+    ("ساعتين", "hour", 2),
+    ("يومين", "day", 2),
+    ("أسبوعين", "week", 2),
+    ("اسبوعين", "week", 2),
+    ("شهرين", "month", 2),
+    ("سنتين", "year", 2),
+)
+
+_ARABIC_NUMBER_WORDS = {
+    "واحد": 1,
+    "واحدة": 1,
+    "واحده": 1,
+    "اثنان": 2,
+    "اثنين": 2,
+    "اثنتان": 2,
+    "اثنتين": 2,
+    "ثلاث": 3,
+    "ثلاثة": 3,
+    "ثلاثه": 3,
+    "أربع": 4,
+    "اربعة": 4,
+    "أربعة": 4,
+    "خمس": 5,
+    "خمسة": 5,
+    "خمسه": 5,
+    "ست": 6,
+    "ستة": 6,
+    "سته": 6,
+    "سبع": 7,
+    "سبعة": 7,
+    "سبعه": 7,
+    "ثمان": 8,
+    "ثمانية": 8,
+    "ثمانيه": 8,
+    "تسع": 9,
+    "تسعة": 9,
+    "تسعه": 9,
+    "عشر": 10,
+    "عشرة": 10,
+    "عشره": 10,
+}
+
+_ARABIC_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789")
+
+
+def _normalize_arabic_digits(text):
+    return text.translate(_ARABIC_DIGITS)
+
+
+def _relative_seconds(text, now):
+    """Parse an English relative label; return age seconds or None."""
+    match = _ENGLISH_RELATIVE.search(text)
+    if not match:
+        return None
+    raw = match.group("count").lower()
+    if raw in ("a", "an", "one"):
+        count = 1.0
+    else:
+        count = float(raw.replace(",", "."))
+    unit = match.group("unit").lower()
+    unit = _ENGLISH_UNIT_ALIASES.get(unit, unit)
+    seconds = _SECONDS_PER_UNIT.get(unit)
+    if seconds is None:
+        return None
+    return max(0.0, count * seconds)
+
+
+def _arabic_relative_seconds(text, now):
+    normalized = _normalize_arabic_digits(text)
+    lowered = normalized.lower()
+
+    # "now" / "moments ago" style labels are effectively zero.
+    if "الآن" in normalized or "الان" in normalized or "لحظ" in normalized:
+        return 0.0
+
+    for token, unit, count in _ARABIC_DUAL_UNITS:
+        if token in normalized:
+            return max(0.0, count * _SECONDS_PER_UNIT[unit])
+
+    for token, unit in _ARABIC_UNITS:
+        if token not in normalized:
+            continue
+        numeric = re.search(r"\d+(?:[.,]\d+)?", normalized)
+        if numeric:
+            count = float(numeric.group(0).replace(",", "."))
+        else:
+            count = None
+            for word, value in _ARABIC_NUMBER_WORDS.items():
+                if word in normalized:
+                    count = float(value)
+                    break
+            if count is None:
+                count = 1.0
+        return max(0.0, count * _SECONDS_PER_UNIT[unit])
+
+    return None
+
+
+def parse_posted_age_seconds(posted, now=None):
+    """Return how many seconds ago ``posted`` was, or ``None`` if unknown.
+
+    Accepts the formats the scrapers actually receive:
+      * epoch seconds/milliseconds (Freelancer ``submitdate``),
+      * ISO-8601 dates/datetimes (Mostaql ``<time datetime>``),
+      * English relative labels ("2 days ago" -- Wuzzuf/LinkedIn),
+      * Arabic relative labels ("منذ ٣ أيام" -- Nafezly/Kafiil).
+    ``None`` (or an unparseable value) means "unknown": callers must keep the
+    job rather than drop it.
+    """
+    if posted is None:
+        return None
+    if isinstance(posted, (int, float)):
+        value = float(posted)
+    else:
+        text = clean_text(str(posted))
+        if not text or text.upper() in {"N/A", "NA", "NONE", "-"}:
+            return None
+
+        # Epoch seconds / milliseconds. Require >= 1e9 so a bare YYYYMMDD
+        # date (which fromisoformat also accepts) is never mistaken for one.
+        if re.fullmatch(r"\d+(?:\.\d+)?", text):
+            value = float(text)
+            if value >= 1e12:
+                value /= 1000.0
+            if value >= 1e9:
+                now = float(now if now is not None else time.time())
+                return max(0.0, now - value)
+
+        if any("\u0600" <= char <= "\u06ff" for char in text):
+            seconds = _arabic_relative_seconds(text, now)
+            if seconds is not None:
+                return seconds
+
+        seconds = _relative_seconds(text, now)
+        if seconds is not None:
+            return seconds
+
+        # ISO-8601 (date or datetime, optional timezone/offset).
+        try:
+            moment = datetime.fromisoformat(text.replace("Z", "+00:00"))
+            if moment.tzinfo is None:
+                moment = moment.replace(tzinfo=timezone.utc)
+            now = float(now if now is not None else time.time())
+            return max(0.0, now - moment.timestamp())
+        except (ValueError, TypeError):
+            pass
+
+        # RFC-2822 fallback (e.g. "Wed, 02 Jan 2026 10:00:00 GMT").
+        try:
+            moment = parsedate_to_datetime(text)
+            if moment.tzinfo is None:
+                moment = moment.replace(tzinfo=timezone.utc)
+            now = float(now if now is not None else time.time())
+            return max(0.0, now - moment.timestamp())
+        except (TypeError, ValueError, OverflowError):
+            pass
+
+        return None
+
+    # A bare numeric value passed through from a parser.
+    if value >= 1e12:
+        value /= 1000.0
+    if value < 1e9:
+        return None
+    now = float(now if now is not None else time.time())
+    return max(0.0, now - value)
+
+
+def is_job_stale(posted, now=None, max_age_days=MAX_JOB_AGE_DAYS):
+    """True only when ``posted`` is confidently older than the cutoff."""
+    if not max_age_days or float(max_age_days) <= 0:
+        return False
+    age = parse_posted_age_seconds(posted, now)
+    if age is None:
+        return False
+    return age > float(max_age_days) * 24.0 * 60.0 * 60.0
+
+
+def filter_fresh_jobs(jobs, now=None, max_age_days=MAX_JOB_AGE_DAYS):
+    """Drop jobs whose ``Posted`` label is confidently older than the cutoff.
+
+    Returns ``(kept, dropped_count)``. Jobs without a parseable ``Posted``
+    value are kept (conservative).
+    """
+    if not max_age_days or float(max_age_days) <= 0:
+        return list(jobs), 0
+    now = float(now if now is not None else time.time())
+    kept = []
+    dropped = 0
+    for job in jobs:
+        posted = job.get("Posted", job.get("posted", ""))
+        if is_job_stale(posted, now=now, max_age_days=max_age_days):
+            dropped += 1
+            continue
+        kept.append(job)
+    return kept, dropped
+
 
 def clean_text(value):
     if value is None:
@@ -673,8 +954,17 @@ async def run_platform_pipeline(platform, discover, fetch_details, output_file, 
         return []
 
     seen_keys = load_seen_keys(seen_file)
+    # Compute seen keys from the full discovered set (including stale cards)
+    # so an old listing is not re-evaluated on every poll just because we are
+    # about to drop it below.
     _, updated_seen_keys = report_new_jobs(discovered, seen_keys)
     filtered = filter_before_details(discovered)
+    filtered, stale_dropped = filter_fresh_jobs(filtered)
+    if stale_dropped:
+        print(
+            f"[{platform}] Freshness cutoff: dropped {stale_dropped} "
+            f"listing(s) older than {MAX_JOB_AGE_DAYS:g} days."
+        )
     detailed = deduplicate_jobs(await fetch_details(filtered))
 
     blocked = peek_rate_limit(platform)

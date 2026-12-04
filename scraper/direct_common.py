@@ -37,17 +37,21 @@ from scrapling.parser import Selector
 try:
     from .common import (
         HTTP_TIMEOUT,
+        MAX_JOB_AGE_DAYS,
         build_output_record,
         clean_text,
         get_attr,
+        is_job_stale,
         strip_html_tags,
     )
 except ImportError:  # direct execution: python scraper/<platform>_scraper.py
     from common import (
         HTTP_TIMEOUT,
+        MAX_JOB_AGE_DAYS,
         build_output_record,
         clean_text,
         get_attr,
+        is_job_stale,
         strip_html_tags,
     )
 
@@ -455,6 +459,7 @@ class DirectScraper:
     snapshot_max_records: int = DEFAULT_SNAPSHOT_MAX_RECORDS
     max_pending: int = DEFAULT_MAX_PENDING
     max_seen: int = DEFAULT_MAX_SEEN
+    max_job_age_days: float = MAX_JOB_AGE_DAYS
     request_headers: dict = field(default_factory=dict)
     blocked_markers: tuple = ()
 
@@ -605,6 +610,7 @@ class DirectScraper:
         current = float(now())
         known = self._known_ids(state)
         new_cards = []
+        stale_ids = []
         pages_fetched = 0
         page_cache = {}
         cursor_updates = {}
@@ -633,6 +639,18 @@ class DirectScraper:
                 if card["id"] in known:
                     continue
                 known.add(card["id"])
+                # Drop confidently-old listings before they cost a detail
+                # request or enter the snapshot. The id is still recorded so
+                # the catch-up cursor can walk past history instead of
+                # rediscovering the same stale cards every cycle.
+                if is_job_stale(
+                    card.get("posted"),
+                    now=current,
+                    max_age_days=self.max_job_age_days,
+                ):
+                    stale_ids.append(card["id"])
+                    metrics["stale_skipped"] += 1
+                    continue
                 found.append(card)
                 new_cards.append(card)
             return found
@@ -714,6 +732,7 @@ class DirectScraper:
             "discover",
             pages=pages_fetched,
             new=len(new_cards),
+            stale_skipped=len(stale_ids),
             catchup_page=cursor_updates.get("catchup_page"),
             catchup_age_s=_format_seconds(
                 current - float(state.get("last_catchup_at") or 0.0)
@@ -722,7 +741,7 @@ class DirectScraper:
                 current - float(state.get("last_success_at") or 0.0)
             ),
         )
-        return new_cards, cursor_updates
+        return new_cards, cursor_updates, stale_ids
 
     # ------------------------------------------------------------------
     # details
@@ -859,6 +878,7 @@ class DirectScraper:
             "detail_failed": 0,
             "transport_errors": 0,
             "backoff_seconds": 0.0,
+            "stale_skipped": 0,
         }
         started = time.monotonic()
         state = load_state(self.state_file, self.platform)
@@ -896,7 +916,7 @@ class DirectScraper:
         )
 
         try:
-            new_cards, cursor_updates = await self._discover(
+            new_cards, cursor_updates, stale_ids = await self._discover(
                 state,
                 budget=budget,
                 metrics=metrics,
@@ -986,6 +1006,13 @@ class DirectScraper:
 
             seen = [str(value) for value in state.get("seen") or []]
             seen_set = set(seen)
+            # Old listings the freshness cutoff skipped are recorded as seen
+            # (without a snapshot record) so neither the forward scan nor the
+            # catch-up cursor keeps re-evaluating them every cycle.
+            for card_id in stale_ids:
+                if card_id and card_id not in seen_set:
+                    seen.append(card_id)
+                    seen_set.add(card_id)
             for card, _record in successes:
                 card_id = self._card_id(card)
                 if card_id and card_id not in seen_set:
@@ -1042,6 +1069,7 @@ class DirectScraper:
                 requests=metrics["requests"],
                 listing_pages=metrics["listing_pages"],
                 new=len(new_cards),
+                stale_skipped=metrics["stale_skipped"],
                 persisted=len(successes),
                 detail_failed=metrics["detail_failed"],
                 pending=len(state["pending"]),
@@ -1057,6 +1085,7 @@ class DirectScraper:
             return {
                 "platform": self.platform,
                 "new": len(new_cards),
+                "stale_skipped": metrics["stale_skipped"],
                 "persisted": len(successes),
                 "pending": len(state["pending"]),
                 "requests": metrics["requests"],

@@ -145,6 +145,9 @@ jobs:
     if: github.ref == 'refs/heads/main'
 
     steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
       - name: Check required secrets and variables
         env:
           SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
@@ -169,6 +172,23 @@ jobs:
           echo "---"
           tailscale status --json | grep -E '"HostName"|"Tags"|"MachineName"|"ID"'
 
+      # The repo's docker-compose.yml is the source of truth. Without this
+      # sync, `docker compose up -d` on the host keeps using whatever stale
+      # copy happened to be there from the original manual setup -- which is
+      # exactly how the 15s/4/60s healthcheck fix never reached production.
+      # Runtime data (.env, sessions/, database/) is not in this file and is
+      # never touched; it is bind-mounted by the compose file.
+      - name: Sync docker-compose.yml to host
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ vars.DEPLOY_HOST }}
+          username: ${{ vars.DEPLOY_USER }}
+          port: ${{ vars.DEPLOY_PORT || '22' }}
+          key: ${{ secrets.SSH_PRIVATE_KEY }}
+          source: docker-compose.yml
+          target: ${{ vars.DEPLOY_DIR }}
+          overwrite: true
+
       - name: Pull image and recreate service
         uses: appleboy/ssh-action@v1
         with:
@@ -182,6 +202,10 @@ jobs:
           script: |
             set -e
             cd ${{ vars.DEPLOY_DIR }}
+
+            # Compose was just synced from the repo. Validate it before
+            # touching the running stack.
+            docker compose config -q
 
             # Runtime data on the host (loki_freelance_bot.db, sessions/,
             # database/, .env) is never touched or overwritten here; it is

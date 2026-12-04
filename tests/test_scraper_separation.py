@@ -164,6 +164,56 @@ def test_platform_pipeline_writes_its_own_normalized_snapshot(tmp_path):
     asyncio.run(scenario())
 
 
+def test_platform_pipeline_drops_stale_listings_but_marks_them_seen(tmp_path):
+    from scraper.common import load_seen_keys, run_platform_pipeline
+
+    async def scenario():
+        async def discover():
+            return [
+                {
+                    "Platform": "Wuzzuf",
+                    "Title": "Fresh Job",
+                    "Description": "Fresh",
+                    "Company": "Example",
+                    "Link": "https://wuzzuf.example/jobs/1",
+                    "Posted": "2 hours ago",
+                },
+                {
+                    "Platform": "Wuzzuf",
+                    "Title": "Old Job",
+                    "Description": "Old",
+                    "Company": "Example",
+                    "Link": "https://wuzzuf.example/jobs/2",
+                    "Posted": "10 days ago",
+                },
+            ]
+
+        detailed_links = []
+
+        async def details(jobs):
+            detailed_links.extend(job["Link"] for job in jobs)
+            return jobs
+
+        output = tmp_path / "wuzzuf.json"
+        seen = tmp_path / "wuzzuf-seen.json"
+        records = await run_platform_pipeline(
+            "Wuzzuf", discover, details, output, seen
+        )
+
+        # Only the fresh listing is fetched and persisted ...
+        assert detailed_links == ["https://wuzzuf.example/jobs/1"]
+        assert [record["url"] for record in records] == [
+            "https://wuzzuf.example/jobs/1"
+        ]
+        # ... but the stale id is recorded as seen so it is not re-evaluated.
+        assert load_seen_keys(seen) == {
+            "Wuzzuf|https://wuzzuf.example/jobs/1",
+            "Wuzzuf|https://wuzzuf.example/jobs/2",
+        }
+
+    asyncio.run(scenario())
+
+
 def test_launcher_runs_all_platforms_and_isolates_one_failure(monkeypatch, tmp_path):
     import scraper.scraper as launcher
 

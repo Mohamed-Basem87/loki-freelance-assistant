@@ -46,7 +46,9 @@ class SleepRecorder:
         self.calls.append(delay)
 
 
-def _listing_scraper(tmp_path, *, inline=True, **overrides):
+def _listing_scraper(tmp_path, *, inline=True, posted_by_id=None, **overrides):
+    posted_by_id = posted_by_id or {}
+
     def parse_listing(response):
         return [
             {
@@ -54,6 +56,7 @@ def _listing_scraper(tmp_path, *, inline=True, **overrides):
                 "title": f"Job {item}",
                 "url": f"https://example.invalid/project/{item}",
                 "detail_url": f"https://example.invalid/project/{item}",
+                "posted": posted_by_id.get(str(item), ""),
             }
             for item in response.json()
         ]
@@ -229,6 +232,75 @@ def test_freelancer_api_parsing_uses_inline_description():
 
 
 # ---------------------------------------------------------------------------
+# Freshness cutoff
+# ---------------------------------------------------------------------------
+
+
+def test_parse_posted_age_seconds_handles_marketplace_formats():
+    from datetime import datetime, timezone
+
+    from scraper.common import parse_posted_age_seconds
+
+    base = datetime(2026, 1, 1, tzinfo=timezone.utc).timestamp()
+    now = base + 2 * 24 * 60 * 60
+
+    # ISO-8601 date/datetime, tz-aware and naive.
+    assert parse_posted_age_seconds("2026-01-01T00:00:00+00:00", now) == 172800
+    assert parse_posted_age_seconds("2026-01-01", base + 3600) == 3600
+    # Epoch seconds and milliseconds.
+    assert parse_posted_age_seconds(str(int(base)), now) == 172800
+    assert parse_posted_age_seconds(str(int(base * 1000)), now) == 172800
+    assert parse_posted_age_seconds(int(base), base + 3600) == 3600
+    # English relative labels, including the "a/an" singular.
+    assert parse_posted_age_seconds("2 days ago", now) == 172800
+    assert parse_posted_age_seconds("an hour ago", now) == 3600
+    assert parse_posted_age_seconds("5 mins ago", now) == 300
+    # Arabic relative labels, including Arabic-Indic digits and the dual form.
+    assert parse_posted_age_seconds("منذ 3 أيام", now) == 259200
+    assert parse_posted_age_seconds("منذ ٣ أيام", now) == 259200
+    assert parse_posted_age_seconds("منذ يومين", now) == 172800
+    assert parse_posted_age_seconds("منذ 5 دقائق", now) == 300
+    # Unknown / unparseable values stay unknown so the job is kept.
+    for value in ("", None, "N/A", "-", "soonish"):
+        assert parse_posted_age_seconds(value, now) is None
+
+
+def test_is_job_stale_only_drops_confidently_old_dates():
+    from scraper.common import is_job_stale
+
+    assert is_job_stale("10 days ago", max_age_days=7) is True
+    assert is_job_stale("منذ 10 أيام", max_age_days=7) is True
+    assert is_job_stale("2 days ago", max_age_days=7) is False
+    assert is_job_stale("6 days ago", max_age_days=7) is False
+    # Exactly at the cutoff is kept (strictly greater-than comparison).
+    assert is_job_stale("7 days ago", max_age_days=7) is False
+    # Unknown dates are never stale (conservative on parsing misses).
+    for value in ("", None, "N/A", "soonish"):
+        assert is_job_stale(value, max_age_days=7) is False
+    # A disabled cutoff keeps everything.
+    assert is_job_stale("400 days ago", max_age_days=0) is False
+
+
+def test_filter_fresh_jobs_drops_only_confidently_old_listings():
+    from scraper.common import filter_fresh_jobs
+
+    jobs = [
+        {"Link": "fresh", "Posted": "2 hours ago"},
+        {"Link": "old", "Posted": "10 days ago"},
+        {"Link": "unknown", "Posted": ""},
+        {"Link": "arabic-old", "posted": "منذ 10 أيام"},
+    ]
+    kept, dropped = filter_fresh_jobs(jobs, max_age_days=7)
+    assert [job["Link"] for job in kept] == ["fresh", "unknown"]
+    assert dropped == 2
+
+    # Disabling the cutoff keeps every job untouched.
+    everyone, none_dropped = filter_fresh_jobs(jobs, max_age_days=0)
+    assert everyone == jobs
+    assert none_dropped == 0
+
+
+# ---------------------------------------------------------------------------
 # Discovery, cursors, pending queue
 # ---------------------------------------------------------------------------
 
@@ -255,6 +327,33 @@ def test_discovery_is_bounded_to_forward_pages(tmp_path):
     ]
     state = load_state(scraper.state_file, "Example")
     assert state["seen"] == ["1", "2"]
+
+
+def test_stale_cards_are_skipped_but_recorded_seen(tmp_path):
+    scraper = _listing_scraper(
+        tmp_path,
+        max_catchup_pages=0,
+        max_job_age_days=7,
+        posted_by_id={"1": "10 days ago", "2": "2 hours ago"},
+    )
+    fetcher = FakeFetcher(_page_listing({1: [1, 2]}))
+
+    result = asyncio.run(
+        scraper.run(fetcher=fetcher, now=lambda: 1000.0, sleep=SleepRecorder())
+    )
+
+    assert result["new"] == 1
+    assert result["stale_skipped"] == 1
+    assert result["persisted"] == 1
+    snapshot = json.loads(Path(scraper.output_file).read_text(encoding="utf-8"))
+    assert [record["url"] for record in snapshot] == [
+        "https://example.invalid/project/2"
+    ]
+    # The stale id is remembered so neither the forward scan nor the catch-up
+    # cursor re-evaluates it every cycle, even though it has no job record.
+    state = load_state(scraper.state_file, "Example")
+    assert set(state["seen"]) == {"1", "2"}
+    assert state["pending"] == []
 
 
 def test_catchup_runs_even_when_page_one_has_no_new_cards(tmp_path):
