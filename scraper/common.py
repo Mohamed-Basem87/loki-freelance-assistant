@@ -2,6 +2,7 @@
 import asyncio
 import html as html_module
 import json
+import math
 import os
 import random
 import re
@@ -130,9 +131,16 @@ def _env_float(name, default):
     if not raw:
         return default
     try:
-        return float(raw)
+        value = float(raw)
     except ValueError:
         return default
+    # ``float`` happily parses "nan"/"inf"/"-inf"/"Infinity". Those are not
+    # meaningful ages and would silently disable the freshness cutoff, since
+    # every comparison against nan/inf evaluates to False. Fall back to the
+    # default instead; use a non-positive value to intentionally disable it.
+    if not math.isfinite(value):
+        return default
+    return value
 
 
 MAX_JOB_AGE_DAYS = _env_float("MAX_JOB_AGE_DAYS", 2.0)

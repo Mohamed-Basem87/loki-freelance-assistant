@@ -409,6 +409,11 @@ def _empty_state(platform):
         "pending": [],
         "catchup_page": 2,
         "last_catchup_at": 0.0,
+        # True while a catch-up sweep opened by a downtime gap is still in
+        # progress. It stays set across successful cycles (which otherwise
+        # refresh ``last_success_at`` and would immediately close the gap
+        # gate) until the sweep reaches its stopping condition.
+        "catchup_recovering": False,
         "last_success_at": 0.0,
         "last_cycle_at": 0.0,
         "blocked_until": 0.0,
@@ -709,8 +714,33 @@ class DirectScraper:
             last_success > 0
             and (current - last_success) >= float(self.catchup_min_gap_seconds)
         )
-        catchup_due = interval_elapsed and gap_elapsed
-        if catchup_due and self.max_catchup_pages > 0:
+
+        # Recovery is sticky across cycles. A downtime gap opens it once, but
+        # every successful cycle refreshes ``last_success_at``; relying on the
+        # gap check alone would therefore close the gate after the very first
+        # resumed cycle and abandon most of the missed window. Persisting a
+        # ``catchup_recovering`` flag lets the sweep keep walking page by page
+        # until it reaches its stopping condition.
+        recovering = bool(state.get("catchup_recovering"))
+        catchup_enabled = self.max_catchup_pages > 0
+        if not catchup_enabled:
+            recovering = False
+        elif not recovering and interval_elapsed and gap_elapsed:
+            recovering = True
+            # Start just past the pages the forward scan already covers, not
+            # at a possibly-deep legacy cursor: the missed window is directly
+            # below the freshly-polled top pages.
+            catchup_page = max(2, int(self.max_forward_pages) + 1)
+            self._log(
+                "catchup_start",
+                catchup_page=catchup_page,
+                gap_s=_format_seconds(current - last_success),
+            )
+
+        catchup_due = recovering and interval_elapsed
+        recovery_start_page = catchup_page
+        recovery_complete = False
+        if catchup_due:
             page = catchup_page
             end_page = page + self.max_catchup_pages - 1
             fetched_any = False
@@ -722,15 +752,17 @@ class DirectScraper:
                 except HttpStatusError as exc:
                     if exc.status in (404, 410):
                         page = 2
+                        recovery_complete = True
                         break
                     raise
                 except BudgetExhausted:
                     break
                 fetched_any = True
                 if not cards:
-                    # Past the end of the listing: restart the slow sweep
-                    # from the oldest reachable page next time.
+                    # Past the end of the listing: the sweep is done and the
+                    # next gap restarts from the oldest reachable page.
                     page = 2
+                    recovery_complete = True
                     break
                 page_new = collect(cards)
                 self._log(
@@ -740,12 +772,20 @@ class DirectScraper:
                     new=len(page_new),
                     catchup=True,
                 )
+                if not page_new:
+                    # Reached a page whose cards are all already known: the
+                    # missed window has been bridged, so recovery is done.
+                    recovery_complete = True
+                    break
                 page += 1
             cursor_updates["catchup_page"] = page
             if fetched_any:
                 cursor_updates["last_catchup_at"] = current
         else:
             cursor_updates["catchup_page"] = catchup_page
+        cursor_updates["catchup_recovering"] = recovering and not recovery_complete
+        cursor_updates["catchup_start_page"] = recovery_start_page
+        cursor_updates["catchup_due"] = catchup_due
 
         self._log(
             "discover",
@@ -754,6 +794,7 @@ class DirectScraper:
             stale_skipped=len(stale_cards),
             catchup_page=cursor_updates.get("catchup_page"),
             catchup_due=catchup_due,
+            catchup_recovering=cursor_updates["catchup_recovering"],
             catchup_age_s=_format_seconds(
                 current - float(state.get("last_catchup_at") or 0.0)
             ),
@@ -1087,14 +1128,31 @@ class DirectScraper:
             state["pending"] = list(remaining.values())
             if capped:
                 # Do not advance the catch-up cursor past cards we could not
-                # queue. Rewind to this cycle's starting page and keep the
-                # old catch-up timestamp so the next cycle retries the gap
-                # immediately rather than waiting a full interval.
-                state["catchup_page"] = start_catchup_page
-                state["last_catchup_at"] = start_last_catchup_at
+                # queue. If a catch-up sweep ran this cycle, rewind to the page
+                # it started on and keep the sweep open so those pages are
+                # walked again; otherwise leave the cursor and recovery flag
+                # untouched. The next attempt happens immediately rather than
+                # waiting a full interval.
+                if cursor_updates.get("catchup_due", False):
+                    rewind_page = cursor_updates.get(
+                        "catchup_start_page", start_catchup_page
+                    )
+                    state["catchup_page"] = rewind_page
+                    state["last_catchup_at"] = start_last_catchup_at
+                    state["catchup_recovering"] = True
+                else:
+                    state["catchup_page"] = cursor_updates.get(
+                        "catchup_page", start_catchup_page
+                    )
+                    state["last_catchup_at"] = cursor_updates.get(
+                        "last_catchup_at", start_last_catchup_at
+                    )
+                    state["catchup_recovering"] = bool(
+                        cursor_updates.get("catchup_recovering", False)
+                    )
                 self._log(
                     "catchup_held",
-                    catchup_page=start_catchup_page,
+                    catchup_page=state["catchup_page"],
                     reason="pending_queue_capped",
                 )
             else:
@@ -1103,6 +1161,11 @@ class DirectScraper:
                 )
                 state["last_catchup_at"] = cursor_updates.get(
                     "last_catchup_at", state.get("last_catchup_at", 0.0)
+                )
+                state["catchup_recovering"] = bool(
+                    cursor_updates.get(
+                        "catchup_recovering", state.get("catchup_recovering", False)
+                    )
                 )
             state["last_success_at"] = current
             state["last_cycle_at"] = current

@@ -635,17 +635,22 @@ and Wuzzuf remain independent modules on their original pipeline.
 
 All six platforms are attempted on the unified 60-second scheduler tick. A
 direct cycle always fetches listing page 1, may fetch one more newer page
-when page 1 contains new cards, and fetches at most one older catch-up page
-(no more often than every 10 minutes) **only when the previous successful
-cycle is more than 15 minutes old**. While cycles keep succeeding, page 1 is
-already current and the catch-up cursor is paused, so the scrapers do not
-walk listing history. Discovery also drops listings that are confidently
-older than the freshness cutoff (default 2 days, override with
-`MAX_JOB_AGE_DAYS`); unknown/unparseable dates are always kept. The request
-budget is a hard per-cycle cap shared by listing and detail requests; when
-it is exhausted, remaining work stays pending for the next cycle. LinkedIn
-and Wuzzuf skip immediately while a rate-limit cooldown is active and
-resume as soon as it expires.
+when page 1 contains new cards, and normally fetches at most one older
+catch-up page (no more often than every 10 minutes). Catch-up opens **only
+when the previous successful cycle is more than 15 minutes old**; once open
+it stays open across subsequent successful cycles (each of which refreshes
+`last_success_at`) and walks one page per catch-up interval (at most every
+10 minutes) from just below the forward scan until it reaches an empty page
+or a page with no new cards. While cycles keep succeeding without a gap,
+page 1 is already current and the catch-up cursor is paused, so the scrapers
+do not walk listing history. Discovery also drops listings that are
+confidently older than the freshness cutoff (default 2 days, override with
+`MAX_JOB_AGE_DAYS`; non-finite values fall back to the default, and a
+non-positive value disables the cutoff); unknown/unparseable dates are
+always kept. The request budget is a hard per-cycle cap shared by listing
+and detail requests; when it is exhausted, remaining work stays pending for
+the next cycle. LinkedIn and Wuzzuf skip immediately while a rate-limit
+cooldown is active and resume as soon as it expires.
 
 Conservative request estimates per platform:
 
@@ -674,11 +679,17 @@ tracks:
     every poll;
 -   `pending`: discovered cards whose detail fetch/parse failed or was
     budget-limited, retried before newer work;
--   `catchup_page`, `last_catchup_at`, and `last_success_at`: a slow
-    independent sweep over older listing pages. It runs only after a real
-    gap (no successful cycle for more than 15 minutes), so routine polling
-    does not backfill history; Mostaql also corrects a bumped listing date
-    with the project's first bid before applying the 2-day cutoff;
+-   `catchup_page`, `catchup_recovering`, `last_catchup_at`, and
+    `last_success_at`: a slow independent sweep over older listing pages.
+    It opens only after a real gap (no successful cycle for more than 15
+    minutes), so routine polling does not backfill history. The
+    `catchup_recovering` flag keeps the sweep open across later successful
+    cycles -- which refresh `last_success_at` and would otherwise close the
+    gap gate after one page -- until it reaches an empty page or a page whose
+    cards are all already known. On opening, the cursor resets to just below
+    the forward-scan pages rather than resuming a possibly-deep legacy
+    cursor; Mostaql also corrects a bumped listing date with the project's
+    first bid before applying the 2-day cutoff;
 -   `blocked_until` / `blocked_reason`: an origin-wide pause set by
     `429`/`403` or a documented `Retry-After`;
 -   `last_success_at`, `last_cycle_at`, and `last_error`: operator
@@ -1705,10 +1716,11 @@ classification / guard can select it
 ``` text
 -  Each direct marketplace crawls a bounded window per cycle (page 1 plus
    at most one newer page, and one older catch-up page at most every 10
-   minutes and only after a >15-minute gap); this is incremental catch-up,
-   not a full-history guarantee. Discovery keeps only listings newer than
-   the 2-day freshness cutoff. Durable project identity and the pending
-   queue are the real completeness protection.
+   minutes). Catch-up opens only after a >15-minute gap, then stays open
+   across successful cycles until the missed window is fully walked; this
+   is incremental catch-up, not a full-history guarantee. Discovery keeps
+   only listings newer than the 2-day freshness cutoff. Durable project
+   identity and the pending queue are the real completeness protection.
 -  Telegram recovery caps at 2,000 messages per pass; a CAPPED pass
    is not proof of catch-up.
 -  Neonize processes history batches delivered by `HistorySyncEv`, but it

@@ -523,6 +523,92 @@ def test_catchup_is_paused_while_cycles_keep_succeeding(tmp_path):
     assert state["last_catchup_at"] == 0.0
 
 
+def test_catchup_recovery_walks_multiple_pages_across_cycles(tmp_path):
+    """A downtime gap must stay open across cycles until the sweep finishes.
+
+    Every successful cycle refreshes ``last_success_at``; the recovery flag
+    must keep the cursor advancing instead of closing the gate after the
+    first resumed page.
+    """
+    scraper = _listing_scraper(
+        tmp_path,
+        max_forward_pages=2,
+        max_catchup_pages=1,
+        catchup_interval_seconds=600,
+        catchup_min_gap_seconds=900,
+    )
+    atomic_write_json(
+        scraper.state_file,
+        {
+            "seen": ["1", "2"],
+            "pending": [],
+            # A deep legacy cursor must not be resumed mid-history; recovery
+            # starts just below the forward-scan pages.
+            "catchup_page": 43,
+            "last_catchup_at": 1000.0,
+            "last_success_at": 1000.0,
+        },
+    )
+    pages = {1: [1], 2: [2], 3: [3], 4: [4], 5: []}
+    fetcher = FakeFetcher(_page_listing(pages))
+
+    # Cycle 1: gap detected -> recovery starts at page 3 (not 43).
+    asyncio.run(
+        scraper.run(fetcher=fetcher, now=lambda: 8200.0, sleep=SleepRecorder())
+    )
+    state = load_state(scraper.state_file, "Example")
+    assert state["seen"] == ["1", "2", "3"]
+    assert state["catchup_page"] == 4
+    assert state["catchup_recovering"] is True
+    assert any(url.endswith("page=3") for url in fetcher.calls)
+    assert not any(url.endswith("page=43") for url in fetcher.calls)
+
+    # Cycle 2 happens one catch-up interval later, so the 60s-cycle gap check
+    # is now closed -- but recovery is still in progress and must fetch the
+    # next page instead of abandoning the missed window.
+    asyncio.run(
+        scraper.run(fetcher=fetcher, now=lambda: 8800.0, sleep=SleepRecorder())
+    )
+    state = load_state(scraper.state_file, "Example")
+    assert state["seen"] == ["1", "2", "3", "4"]
+    assert state["catchup_page"] == 5
+    assert state["catchup_recovering"] is True
+
+    # Cycle 3 reaches past the end of the listing and finishes the sweep.
+    asyncio.run(
+        scraper.run(fetcher=fetcher, now=lambda: 9400.0, sleep=SleepRecorder())
+    )
+    state = load_state(scraper.state_file, "Example")
+    assert state["seen"] == ["1", "2", "3", "4"]
+    assert state["catchup_page"] == 2
+    assert state["catchup_recovering"] is False
+
+    # A later healthy cycle does not reopen catch-up.
+    calls_before = len(fetcher.calls)
+    asyncio.run(
+        scraper.run(fetcher=fetcher, now=lambda: 10000.0, sleep=SleepRecorder())
+    )
+    new_calls = fetcher.calls[calls_before:]
+    assert all("page=" not in url or url.endswith("page=1") for url in new_calls)
+    assert load_state(scraper.state_file, "Example")["catchup_recovering"] is False
+
+
+def test_env_float_rejects_non_finite_values(monkeypatch):
+    from scraper.common import _env_float
+
+    for raw in ("nan", "NaN", "inf", "-inf", "Infinity", "INF"):
+        monkeypatch.setenv("MAX_JOB_AGE_DAYS", raw)
+        assert _env_float("MAX_JOB_AGE_DAYS", 2.0) == 2.0
+
+    monkeypatch.setenv("MAX_JOB_AGE_DAYS", "5")
+    assert _env_float("MAX_JOB_AGE_DAYS", 2.0) == 5.0
+    # A non-positive value is the supported way to disable the cutoff.
+    monkeypatch.setenv("MAX_JOB_AGE_DAYS", "0")
+    assert _env_float("MAX_JOB_AGE_DAYS", 2.0) == 0.0
+    monkeypatch.setenv("MAX_JOB_AGE_DAYS", "notanumber")
+    assert _env_float("MAX_JOB_AGE_DAYS", 2.0) == 2.0
+
+
 def test_snapshot_failure_does_not_advance_seen_or_cursor(tmp_path):
     scraper = _listing_scraper(tmp_path, max_catchup_pages=0)
     fetcher = FakeFetcher(_page_listing({1: [1]}))
