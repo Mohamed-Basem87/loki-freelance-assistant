@@ -100,7 +100,8 @@ DEFAULT_IMPERSONATION = "chrome"
 # Positive evidence of a bot challenge: Cloudflare sets ``cf-mitigated`` on
 # challenged responses, and interstitials carry one of these markers. A bare
 # 401/403 without either is treated as a refusal, not a challenge, so we do
-# not retry a plain access denial with other fingerprints.
+# not retry a plain access denial with other fingerprints. Nonstandard 999
+# refusal responses are handled by the request pipeline as a cooldown too.
 CHALLENGE_HEADER = "cf-mitigated"
 CHALLENGE_MARKERS = (
     "just a moment",
@@ -238,6 +239,16 @@ class DirectHttpClient:
         self._impersonations = tuple(impersonations or PINNED_IMPERSONATIONS)
         self._preferred = DEFAULT_IMPERSONATION
         self._on_extra_attempt = on_extra_attempt
+
+    @property
+    def preferred_impersonation(self):
+        return self._preferred
+
+    def set_preferred_impersonation(self, profile):
+        """Restore a previously successful profile from this scraper's state."""
+        allowed = set(self._impersonations) | {DEFAULT_IMPERSONATION}
+        if isinstance(profile, str) and profile in allowed:
+            self._preferred = profile
 
     def set_extra_attempt_hook(self, hook):
         """Charge the caller's per-cycle budget for each fallback attempt."""
@@ -501,6 +512,7 @@ def _empty_state(platform):
         "platform": platform,
         "seen": [],
         "pending": [],
+        "http_impersonation": DEFAULT_IMPERSONATION,
         "catchup_page": 2,
         "last_catchup_at": 0.0,
         # True while a catch-up sweep opened by a downtime gap is still in
@@ -633,7 +645,7 @@ class DirectScraper:
                     "rate-limited",
                 )
 
-            if response.status in (401, 403):
+            if response.status in (401, 403, 999):
                 delay = parse_retry_after(
                     response.headers.get("retry-after"), now()
                 )
@@ -1128,6 +1140,9 @@ class DirectScraper:
         close_client = False
         if fetcher is None:
             client = client or DirectHttpClient(headers=self.request_headers)
+            restore_profile = getattr(client, "set_preferred_impersonation", None)
+            if restore_profile is not None:
+                restore_profile(state.get("http_impersonation"))
             set_hook = getattr(client, "set_extra_attempt_hook", None)
             if set_hook is not None:
                 set_hook(charge_extra_attempt)
@@ -1421,6 +1436,21 @@ class DirectScraper:
             raise
 
         finally:
+            # DirectHttpClient instances are scoped to one run and closed
+            # below. Persist successful profile choices so the next polling
+            # cycle does not repeat the same challenge probes.
+            preferred = getattr(client, "preferred_impersonation", None)
+            if isinstance(preferred, str) and preferred != state.get(
+                "http_impersonation", DEFAULT_IMPERSONATION
+            ):
+                state["http_impersonation"] = preferred
+                try:
+                    atomic_write_json(self.state_file, state)
+                except Exception as exc:
+                    self._log(
+                        "profile_state_write_failed",
+                        error=type(exc).__name__,
+                    )
             if close_client:
                 try:
                     await client.aclose()

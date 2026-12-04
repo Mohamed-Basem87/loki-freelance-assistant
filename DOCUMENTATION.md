@@ -693,8 +693,11 @@ tracks:
     maximum, which the forward loop may not reach) rather than resuming a
     possibly-deep legacy cursor; Mostaql also corrects a bumped listing date
     with the project's first bid before applying the 2-day cutoff;
+-   `http_impersonation`: the last browser profile that passed a positive
+    challenge fallback, reused by subsequent cycles for that origin;
 -   `blocked_until` / `blocked_reason`: an origin-wide pause set by
-    `429`/`403` or a documented `Retry-After`;
+    `401`/`403`/`999`, `429`, Cloudflare `520`-`524`, or a documented
+    `Retry-After`;
 -   `last_success_at`, `last_cycle_at`, and `last_error`: operator
     diagnostics.
 
@@ -736,10 +739,13 @@ paths so writers and readers stay aligned.
     succeeds; this is a client-compatibility retry, not a challenge bypass.
     Fallback is attempted only with positive challenge evidence -- a
     `cf-mitigated` response header or a known interstitial marker. A bare
-    `401`/`403` is treated as a refusal, so it triggers the normal cooldown
-    without probing other fingerprints. Cloudflare edge/origin errors
-    (`520`-`524`, e.g. `522` connection timed out) are retried, then pause
-    that origin for 10 minutes instead of failing the run. An upstream `5xx`
+    `401`/`403` is treated as a refusal, as is a bare nonstandard `999`
+    response; refusals trigger the normal cooldown without probing other
+    fingerprints. The first successful profile is saved in the scraper's
+    durable per-origin state and reused across polling cycles. Cloudflare
+    edge/origin errors (`520`-`524`, e.g. `522` connection timed out) are
+    retried, then pause that origin for 10 minutes instead of failing the
+    run. An upstream `5xx`
     that escapes discovery/catch-up after retries pauses the origin for the
     same interval, so one marketplace's outage cannot mark the scheduler
     worker dead or flip the container to unhealthy. A single bad detail page
