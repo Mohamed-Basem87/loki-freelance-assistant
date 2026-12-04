@@ -705,6 +705,8 @@ def test_failed_detail_stays_pending_and_is_retried(tmp_path):
 
     first = asyncio.run(scraper.run(fetcher=fetcher, now=lambda: 1000.0, sleep=sleeps))
     assert first["persisted"] == 0
+    # A single failing detail page must not pause the whole origin.
+    assert first["blocked_until"] == 0.0
     state = load_state(scraper.state_file, "Example")
     assert state["seen"] == []
     assert [item["id"] for item in state["pending"]] == ["1"]
@@ -719,6 +721,31 @@ def test_failed_detail_stays_pending_and_is_retried(tmp_path):
     state = load_state(scraper.state_file, "Example")
     assert state["seen"] == ["1"]
     assert state["pending"] == []
+
+
+def test_detail_batch_5xx_pauses_origin_instead_of_retrying_every_cycle(tmp_path):
+    scraper = _listing_scraper(
+        tmp_path, inline=False, max_catchup_pages=0, max_details_per_cycle=5
+    )
+
+    def handler(url):
+        if "/list?page=" in url:
+            return _html(json.dumps([1, 2, 3]))
+        return _html("upstream error", status=500)
+
+    fetcher = FakeFetcher(handler)
+
+    result = asyncio.run(
+        scraper.run(fetcher=fetcher, now=lambda: 1000.0, sleep=SleepRecorder())
+    )
+
+    # Every detail page failed with a generic 5xx: the endpoint is down, so
+    # pause the origin for the standard cooldown.
+    assert result["persisted"] == 0
+    assert result["blocked_until"] == 1000.0 + BLOCKED_5XX_DEFAULT_SECONDS
+    state = load_state(scraper.state_file, "Example")
+    assert "upstream-unavailable" in state["blocked_reason"]
+    assert [item["id"] for item in state["pending"]] == ["1", "2", "3"]
 
 
 def test_pending_overflow_keeps_oldest_and_holds_catchup_cursor(tmp_path):
@@ -883,6 +910,108 @@ def test_http_client_returns_last_response_when_all_profiles_challenged():
     response = asyncio.run(client.get("https://example.invalid/"))
     assert response.status == 403
     assert session.calls == ["chrome", "chrome136", "chrome133a", "safari"]
+
+
+def test_http_client_does_not_fallback_on_bare_403():
+    # A plain access denial is not a bot challenge: retrying with other
+    # fingerprints would look like evasion and wastes polite request budget.
+    session = _ProfileSession(
+        {
+            "chrome": _html("Forbidden", status=403),
+            "chrome136": _html("<html>real page</html>"),
+        }
+    )
+    client = DirectHttpClient(session=session)
+
+    response = asyncio.run(client.get("https://example.invalid/"))
+    assert response.status == 403
+    assert session.calls == ["chrome"]
+
+
+def test_http_client_does_not_fallback_on_bare_401():
+    session = _ProfileSession(
+        {
+            "chrome": _html("Unauthorized", status=401),
+            "chrome136": _html("<html>real page</html>"),
+        }
+    )
+    client = DirectHttpClient(session=session)
+
+    response = asyncio.run(client.get("https://example.invalid/"))
+    assert response.status == 401
+    assert session.calls == ["chrome"]
+
+
+def test_http_client_falls_back_on_cf_mitigated_header():
+    session = _ProfileSession(
+        {
+            "chrome": _html(
+                "Forbidden",
+                status=403,
+                headers={"cf-mitigated": "challenge"},
+            ),
+            "chrome136": _html("<html>real page</html>"),
+        }
+    )
+    client = DirectHttpClient(session=session)
+
+    response = asyncio.run(client.get("https://example.invalid/"))
+    assert response.status == 200
+    assert "real page" in response.text
+    assert session.calls == ["chrome", "chrome136"]
+
+
+def test_profile_fallback_attempts_are_charged_to_budget(tmp_path):
+    scraper = _listing_scraper(
+        tmp_path, inline=True, max_catchup_pages=0, max_forward_pages=1
+    )
+    session = _ProfileSession(
+        {
+            "chrome": _html("Just a moment...", status=403),
+            "chrome136": _html("Just a moment...", status=403),
+            "chrome133a": _html("Just a moment...", status=403),
+            "safari": _html("Just a moment...", status=403),
+        }
+    )
+    client = DirectHttpClient(session=session)
+
+    result = asyncio.run(
+        scraper.run(client=client, now=lambda: 1000.0, sleep=SleepRecorder())
+    )
+
+    # One initial request plus three fallback attempts, all charged.
+    assert result["requests"] == 4
+    assert session.calls == ["chrome", "chrome136", "chrome133a", "safari"]
+    assert result["blocked_until"] == 1000.0 + BLOCKED_403_SECONDS
+
+
+def test_profile_fallback_stops_when_budget_is_exhausted(tmp_path):
+    scraper = _listing_scraper(
+        tmp_path,
+        inline=True,
+        max_catchup_pages=0,
+        max_forward_pages=1,
+        request_budget_per_cycle=2,
+    )
+    session = _ProfileSession(
+        {
+            "chrome": _html("Just a moment...", status=403),
+            "chrome136": _html("Just a moment...", status=403),
+            "chrome133a": _html("<html>real page</html>"),
+            "safari": _html("<html>real page</html>"),
+        }
+    )
+    client = DirectHttpClient(session=session)
+
+    result = asyncio.run(
+        scraper.run(client=client, now=lambda: 1000.0, sleep=SleepRecorder())
+    )
+
+    # The budget covers the initial call and one fallback; the second
+    # fallback is skipped rather than exceeding the cycle cap.
+    assert session.calls == ["chrome", "chrome136"]
+    assert result["requests"] == 2
+    assert result["blocked_until"] == 1000.0 + BLOCKED_403_SECONDS
 
 
 def test_cloudflare_522_pauses_origin_instead_of_failing(tmp_path):

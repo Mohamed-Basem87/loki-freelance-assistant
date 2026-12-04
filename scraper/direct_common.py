@@ -97,7 +97,11 @@ MAX_RETRY_AFTER_SECONDS = 86_400.0
 # not a way around access controls.
 PINNED_IMPERSONATIONS = ("chrome136", "chrome133a", "safari")
 DEFAULT_IMPERSONATION = "chrome"
-CHALLENGE_STATUSES = (401, 403, 999)
+# Positive evidence of a bot challenge: Cloudflare sets ``cf-mitigated`` on
+# challenged responses, and interstitials carry one of these markers. A bare
+# 401/403 without either is treated as a refusal, not a challenge, so we do
+# not retry a plain access denial with other fingerprints.
+CHALLENGE_HEADER = "cf-mitigated"
 CHALLENGE_MARKERS = (
     "just a moment",
     "cf-chl",
@@ -109,6 +113,12 @@ CHALLENGE_MARKERS = (
 )
 TRANSIENT_HTTP_STATUSES = (408, 425, 500, 502, 503, 504, 520, 521, 522, 523, 524)
 CLOUDFLARE_UNAVAILABLE_STATUSES = (520, 521, 522, 523, 524)
+
+# A single bad detail page should stay a per-card retry. A detail batch where
+# most cards fail with 5xx means the endpoint itself is down, so pause the
+# origin for the same interval instead of hammering it every cycle.
+DETAIL_5XX_PAUSE_MIN_FAILURES = 3
+DETAIL_5XX_PAUSE_RATIO = 0.75
 
 
 class BudgetExhausted(RuntimeError):
@@ -209,7 +219,13 @@ class DirectHttpClient:
     no CAPTCHA solving, proxy/IP rotation, or access-control bypass.
     """
 
-    def __init__(self, headers=None, impersonations=None, session=None):
+    def __init__(
+        self,
+        headers=None,
+        impersonations=None,
+        session=None,
+        on_extra_attempt=None,
+    ):
         if session is None:
             if CurlCffiAsyncSession is None:  # pragma: no cover
                 raise RuntimeError(
@@ -221,10 +237,16 @@ class DirectHttpClient:
         self._session = session
         self._impersonations = tuple(impersonations or PINNED_IMPERSONATIONS)
         self._preferred = DEFAULT_IMPERSONATION
+        self._on_extra_attempt = on_extra_attempt
+
+    def set_extra_attempt_hook(self, hook):
+        """Charge the caller's per-cycle budget for each fallback attempt."""
+        self._on_extra_attempt = hook
 
     @staticmethod
     def _looks_challenged(response):
-        if response.status in CHALLENGE_STATUSES:
+        headers = response.headers or {}
+        if headers.get(CHALLENGE_HEADER):
             return True
         head = (response.text or "")[:8000].lower()
         return any(marker in head for marker in CHALLENGE_MARKERS)
@@ -246,9 +268,16 @@ class DirectHttpClient:
 
         # The preferred profile was challenged. Try the pinned profiles in
         # order; keep the first that is not challenged and reuse it next time.
+        # Every extra attempt is charged to the caller's cycle budget so the
+        # fallback cannot silently exceed the configured request cap.
         for impersonation in self._impersonations:
             if impersonation == self._preferred:
                 continue
+            if self._on_extra_attempt is not None:
+                try:
+                    self._on_extra_attempt()
+                except BudgetExhausted:
+                    break
             candidate = await self._get_with(url, impersonation)
             if self._looks_challenged(candidate):
                 continue
@@ -559,6 +588,10 @@ class DirectScraper:
             metrics["requests"] += 1
             try:
                 raw = await fetcher(url)
+            except BudgetExhausted:
+                # The budget hook ran dry mid-fallback. Do not treat this as a
+                # transport error and retry it; stop this cycle instead.
+                raise
             except Exception as exc:
                 metrics["transport_errors"] += 1
                 if attempt >= MAX_TRANSIENT_RETRIES:
@@ -952,6 +985,7 @@ class DirectScraper:
                 return card, None, exc
 
         results = await asyncio.gather(*(one(card) for card in cards))
+        detail_5xx = 0
         for card, parsed, error in results:
             card_id = self._card_id(card)
             if error is None:
@@ -979,6 +1013,8 @@ class DirectScraper:
                     continue
 
             metrics["detail_failed"] += 1
+            if isinstance(error, HttpStatusError) and error.status >= 500:
+                detail_5xx += 1
             if isinstance(error, OriginBlocked):
                 blocked = blocked or error
                 remaining[card_id] = self._pending_entry(
@@ -998,6 +1034,21 @@ class DirectScraper:
                 now=current,
             )
 
+        attempted = len(results)
+        if (
+            blocked is None
+            and attempted >= DETAIL_5XX_PAUSE_MIN_FAILURES
+            and detail_5xx >= DETAIL_5XX_PAUSE_MIN_FAILURES
+            and detail_5xx / attempted >= DETAIL_5XX_PAUSE_RATIO
+        ):
+            # Most of the batch failed with a generic 5xx, so the detail
+            # endpoint itself looks down rather than a single bad card. Pause
+            # the origin briefly instead of re-hammering it every cycle.
+            blocked = OriginBlocked(
+                500,
+                BLOCKED_5XX_DEFAULT_SECONDS,
+                "upstream-unavailable",
+            )
         return successes, remaining, blocked, stale
 
     @staticmethod
@@ -1065,13 +1116,24 @@ class DirectScraper:
                 "requests": 0,
             }
 
+        budget = RequestBudget(int(self.request_budget_per_cycle))
+
+        def charge_extra_attempt():
+            # Profile fallback inside the client makes extra HTTP calls. Charge
+            # each one to the cycle budget/metrics so a challenged cycle cannot
+            # silently exceed the configured politeness cap.
+            budget.charge()
+            metrics["requests"] += 1
+
         close_client = False
         if fetcher is None:
             client = client or DirectHttpClient(headers=self.request_headers)
+            set_hook = getattr(client, "set_extra_attempt_hook", None)
+            if set_hook is not None:
+                set_hook(charge_extra_attempt)
             fetcher = client.get
             close_client = client is not None and not hasattr(client, "_injected")
 
-        budget = RequestBudget(int(self.request_budget_per_cycle))
         self._log(
             "cycle_start",
             budget=budget.limit,

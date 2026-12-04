@@ -649,9 +649,10 @@ confidently older than the freshness cutoff (default 2 days, override with
 `MAX_JOB_AGE_DAYS`; non-finite values fall back to the default, and a
 non-positive value disables the cutoff); unknown/unparseable dates are
 always kept. The request budget is a hard per-cycle cap shared by listing
-and detail requests; when it is exhausted, remaining work stays pending for
-the next cycle. LinkedIn and Wuzzuf skip immediately while a rate-limit
-cooldown is active and resume as soon as it expires.
+and detail requests, including each extra browser-profile fallback attempt;
+when it is exhausted, remaining work stays pending for the next cycle.
+LinkedIn and Wuzzuf skip immediately while a rate-limit cooldown is active
+and resume as soon as it expires.
 
 Conservative request estimates per platform:
 
@@ -723,6 +724,9 @@ paths so writers and readers stay aligned.
     requested; Nafezly's robots policy allows the used paths.
 -   Requests are paced (default 1.0s between detail requests) with
     concurrency 1 per HTML platform, and each cycle has a hard budget.
+    Every underlying request counts against it, including retries and
+    browser-profile fallback attempts, so a challenged cycle cannot exceed
+    the configured cap.
 -   Transient failures get a bounded exponential backoff with jitter.
     `Retry-After` is honored and capped, and `429`/`403` pause the whole
     origin for the indicated (or conservative default) interval.
@@ -730,11 +734,19 @@ paths so writers and readers stay aligned.
     challenge may be answered by trying the pinned `curl_cffi` profiles in
     order (`chrome136`, `chrome133a`, `safari`) and reusing the first that
     succeeds; this is a client-compatibility retry, not a challenge bypass.
-    Cloudflare edge/origin errors (`520`-`524`, e.g. `522` connection timed
-    out) are retried, then pause that origin for 10 minutes instead of failing
-    the run. An upstream `5xx` that escapes discovery/catch-up after retries
-    pauses the origin for the same interval, so one marketplace's outage
-    cannot mark the scheduler worker dead or flip the container to unhealthy.
+    Fallback is attempted only with positive challenge evidence -- a
+    `cf-mitigated` response header or a known interstitial marker. A bare
+    `401`/`403` is treated as a refusal, so it triggers the normal cooldown
+    without probing other fingerprints. Cloudflare edge/origin errors
+    (`520`-`524`, e.g. `522` connection timed out) are retried, then pause
+    that origin for 10 minutes instead of failing the run. An upstream `5xx`
+    that escapes discovery/catch-up after retries pauses the origin for the
+    same interval, so one marketplace's outage cannot mark the scheduler
+    worker dead or flip the container to unhealthy. A single bad detail page
+    stays a per-card retry; when most of a detail batch fails with a generic
+    `5xx` (at least 3 failures and >=75% of the batch), the detail endpoint
+    is treated as down and the origin pauses for 10 minutes instead of being
+    retried every polling cycle.
 -   There is no CAPTCHA solving, access-control bypass, proxy/IP
     rotation, or other evasion. If a site refuses or rate-limits the
     client, processing pauses and the condition is logged; it is not
