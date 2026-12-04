@@ -22,7 +22,7 @@ from app.services.parser import get_parser_registry
 from app.notification_guard.guard import NotificationGuard
 from app.notification_guard.integration import NotificationGuardIntegration
 from app.infra.url_shortener import UrlShortenerService
-from app.infra.runtime_config import RUNTIME, RECOVERY, BASE_DIR
+from app.infra.runtime_config import JOB_SOURCES, RUNTIME, RECOVERY, BASE_DIR
 from app.domain.categories.registry import enabled_categories
 import importlib as _importlib
 from app.adapters.sources.registry import register as register_source_factory
