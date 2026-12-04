@@ -675,6 +675,11 @@ class DirectScraper:
         if not page_one:
             raise RuntimeError("listing page 1 returned no recognizable job cards")
         page_one_new = collect(page_one)
+        # Highest page the forward scan actually fetched. Recovery must begin
+        # just past this, not past the configured maximum: the loop below stops
+        # early when page 1 has no new cards (or on an empty/known page), so
+        # the configured max is not necessarily what was scanned.
+        last_forward_page = 1
         self._log(
             "listing",
             page=1,
@@ -690,6 +695,7 @@ class DirectScraper:
                     cards = await fetch_page(page)
                 except BudgetExhausted:
                     break
+                last_forward_page = page
                 if not cards:
                     break
                 page_new = collect(cards)
@@ -727,13 +733,15 @@ class DirectScraper:
             recovering = False
         elif not recovering and interval_elapsed and gap_elapsed:
             recovering = True
-            # Start just past the pages the forward scan already covers, not
-            # at a possibly-deep legacy cursor: the missed window is directly
-            # below the freshly-polled top pages.
-            catchup_page = max(2, int(self.max_forward_pages) + 1)
+            # Start just past the pages the forward scan actually fetched, not
+            # a possibly-deep legacy cursor and not the configured maximum: the
+            # forward loop can stop before the max, so starting at max+1 could
+            # skip a page it never scanned.
+            catchup_page = max(2, int(last_forward_page) + 1)
             self._log(
                 "catchup_start",
                 catchup_page=catchup_page,
+                forward_pages=last_forward_page,
                 gap_s=_format_seconds(current - last_success),
             )
 

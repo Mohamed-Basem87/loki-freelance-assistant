@@ -468,7 +468,7 @@ def test_catchup_runs_after_a_downtime_gap(tmp_path):
     atomic_write_json(
         scraper.state_file,
         {
-            "seen": ["1", "2"],
+            "seen": ["1"],
             "pending": [],
             "catchup_page": 3,
             "last_catchup_at": 1000.0,
@@ -476,16 +476,18 @@ def test_catchup_runs_after_a_downtime_gap(tmp_path):
             "last_success_at": 1000.0,
         },
     )
-    fetcher = FakeFetcher(_page_listing({1: [1], 2: [2], 3: [3]}))
+    fetcher = FakeFetcher(_page_listing({1: [1, 2], 2: [3], 3: [4]}))
 
     result = asyncio.run(
         scraper.run(fetcher=fetcher, now=lambda: 8200.0, sleep=SleepRecorder())
     )
 
-    assert result["persisted"] == 1
+    # Pages 1-2 were scanned forward (two unseen cards), so catch-up picked up
+    # the next older page.
+    assert result["persisted"] == 3
     assert fetcher.calls[-1].endswith("page=3")
     state = load_state(scraper.state_file, "Example")
-    assert state["seen"] == ["1", "2", "3"]
+    assert state["seen"] == ["1", "2", "3", "4"]
     assert state["catchup_page"] == 4
     assert state["last_catchup_at"] == 8200.0
 
@@ -540,7 +542,7 @@ def test_catchup_recovery_walks_multiple_pages_across_cycles(tmp_path):
     atomic_write_json(
         scraper.state_file,
         {
-            "seen": ["1", "2"],
+            "seen": ["1"],
             "pending": [],
             # A deep legacy cursor must not be resumed mid-history; recovery
             # starts just below the forward-scan pages.
@@ -549,15 +551,16 @@ def test_catchup_recovery_walks_multiple_pages_across_cycles(tmp_path):
             "last_success_at": 1000.0,
         },
     )
-    pages = {1: [1], 2: [2], 3: [3], 4: [4], 5: []}
+    pages = {1: [1, 2], 2: [3], 3: [4], 4: [5], 5: []}
     fetcher = FakeFetcher(_page_listing(pages))
 
-    # Cycle 1: gap detected -> recovery starts at page 3 (not 43).
+    # Cycle 1: the forward scan fetches pages 1-2 (ids 2 and 3 unseen), so
+    # recovery starts at page 3 -- not the deep legacy cursor (43).
     asyncio.run(
         scraper.run(fetcher=fetcher, now=lambda: 8200.0, sleep=SleepRecorder())
     )
     state = load_state(scraper.state_file, "Example")
-    assert state["seen"] == ["1", "2", "3"]
+    assert state["seen"] == ["1", "2", "3", "4"]
     assert state["catchup_page"] == 4
     assert state["catchup_recovering"] is True
     assert any(url.endswith("page=3") for url in fetcher.calls)
@@ -565,12 +568,14 @@ def test_catchup_recovery_walks_multiple_pages_across_cycles(tmp_path):
 
     # Cycle 2 happens one catch-up interval later, so the 60s-cycle gap check
     # is now closed -- but recovery is still in progress and must fetch the
-    # next page instead of abandoning the missed window.
+    # next page instead of abandoning the missed window. The forward scan now
+    # stops at page 1 (no new cards), which must not disturb the recovery
+    # cursor.
     asyncio.run(
         scraper.run(fetcher=fetcher, now=lambda: 8800.0, sleep=SleepRecorder())
     )
     state = load_state(scraper.state_file, "Example")
-    assert state["seen"] == ["1", "2", "3", "4"]
+    assert state["seen"] == ["1", "2", "3", "4", "5"]
     assert state["catchup_page"] == 5
     assert state["catchup_recovering"] is True
 
@@ -579,7 +584,7 @@ def test_catchup_recovery_walks_multiple_pages_across_cycles(tmp_path):
         scraper.run(fetcher=fetcher, now=lambda: 9400.0, sleep=SleepRecorder())
     )
     state = load_state(scraper.state_file, "Example")
-    assert state["seen"] == ["1", "2", "3", "4"]
+    assert state["seen"] == ["1", "2", "3", "4", "5"]
     assert state["catchup_page"] == 2
     assert state["catchup_recovering"] is False
 
@@ -591,6 +596,49 @@ def test_catchup_recovery_walks_multiple_pages_across_cycles(tmp_path):
     new_calls = fetcher.calls[calls_before:]
     assert all("page=" not in url or url.endswith("page=1") for url in new_calls)
     assert load_state(scraper.state_file, "Example")["catchup_recovering"] is False
+
+
+def test_catchup_does_not_skip_page_the_forward_scan_did_not_fetch(tmp_path):
+    """Recovery starts after the last *fetched* forward page, not the max.
+
+    When page 1 has no new cards the forward loop never fetches page 2, so
+    starting recovery at ``max_forward_pages + 1`` (page 3) would skip an
+    unseen page-2 listing for the whole sweep.
+    """
+    scraper = _listing_scraper(
+        tmp_path,
+        max_forward_pages=2,
+        max_catchup_pages=1,
+        catchup_interval_seconds=600,
+        catchup_min_gap_seconds=900,
+    )
+    atomic_write_json(
+        scraper.state_file,
+        {
+            "seen": ["1"],
+            "pending": [],
+            "catchup_page": 43,
+            "last_catchup_at": 1000.0,
+            "last_success_at": 1000.0,
+        },
+    )
+    pages = {1: [1], 2: [2], 3: []}
+    fetcher = FakeFetcher(_page_listing(pages))
+
+    result = asyncio.run(
+        scraper.run(fetcher=fetcher, now=lambda: 8200.0, sleep=SleepRecorder())
+    )
+
+    # Page 1 had no new cards, so page 2 was never scanned forward. Recovery
+    # must start there instead of skipping to page 3.
+    assert result["persisted"] == 1
+    assert any(url.endswith("page=2") for url in fetcher.calls)
+    assert not any(url.endswith("page=3") for url in fetcher.calls)
+    assert not any(url.endswith("page=43") for url in fetcher.calls)
+    state = load_state(scraper.state_file, "Example")
+    assert state["seen"] == ["1", "2"]
+    assert state["catchup_page"] == 3
+    assert state["catchup_recovering"] is True
 
 
 def test_env_float_rejects_non_finite_values(monkeypatch):

@@ -640,8 +640,9 @@ catch-up page (no more often than every 10 minutes). Catch-up opens **only
 when the previous successful cycle is more than 15 minutes old**; once open
 it stays open across subsequent successful cycles (each of which refreshes
 `last_success_at`) and walks one page per catch-up interval (at most every
-10 minutes) from just below the forward scan until it reaches an empty page
-or a page with no new cards. While cycles keep succeeding without a gap,
+10 minutes) from just past the highest page the forward scan actually
+fetched until it reaches an empty page or a page with no new cards. While
+cycles keep succeeding without a gap,
 page 1 is already current and the catch-up cursor is paused, so the scrapers
 do not walk listing history. Discovery also drops listings that are
 confidently older than the freshness cutoff (default 2 days, override with
@@ -686,10 +687,11 @@ tracks:
     `catchup_recovering` flag keeps the sweep open across later successful
     cycles -- which refresh `last_success_at` and would otherwise close the
     gap gate after one page -- until it reaches an empty page or a page whose
-    cards are all already known. On opening, the cursor resets to just below
-    the forward-scan pages rather than resuming a possibly-deep legacy
-    cursor; Mostaql also corrects a bumped listing date with the project's
-    first bid before applying the 2-day cutoff;
+    cards are all already known. On opening, the cursor resets to just past
+    the highest page the forward scan actually fetched (not the configured
+    maximum, which the forward loop may not reach) rather than resuming a
+    possibly-deep legacy cursor; Mostaql also corrects a bumped listing date
+    with the project's first bid before applying the 2-day cutoff;
 -   `blocked_until` / `blocked_reason`: an origin-wide pause set by
     `429`/`403` or a documented `Retry-After`;
 -   `last_success_at`, `last_cycle_at`, and `last_error`: operator
