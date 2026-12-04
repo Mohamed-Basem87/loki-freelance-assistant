@@ -680,7 +680,12 @@ tracks:
 -   `seen`: project ids already persisted, so a card is not refetched on
     every poll;
 -   `pending`: discovered cards whose detail fetch/parse failed or was
-    budget-limited, retried before newer work;
+    budget-limited, retried before newer work. A card that keeps failing on
+    its own is abandoned after `max_detail_attempts` (8) attempts: its id is
+    marked seen and it is retired from the queue/snapshot so one permanently
+    broken detail page (e.g. a deleted project returning HTTP 500 forever)
+    cannot consume the detail budget every cycle. Origin blocks and request
+    budget exhaustion do not count toward that cap.
 -   `catchup_page`, `catchup_recovering`, `last_catchup_at`, and
     `last_success_at`: a slow independent sweep over older listing pages.
     It opens only after a real gap (no successful cycle for more than 15
@@ -752,7 +757,9 @@ paths so writers and readers stay aligned.
     stays a per-card retry; when most of a detail batch fails with a generic
     `5xx` (at least 3 failures and >=75% of the batch), the detail endpoint
     is treated as down and the origin pauses for 10 minutes instead of being
-    retried every polling cycle.
+    retried every polling cycle. A card that fails on its own repeatedly is
+    abandoned after a bounded number of attempts (8) and recorded as seen, so
+    a permanently broken project is not hammered indefinitely.
 -   There is no CAPTCHA solving, access-control bypass, proxy/IP
     rotation, or other evasion. If a site refuses or rate-limits the
     client, processing pauses and the condition is logged; it is not
@@ -762,9 +769,12 @@ paths so writers and readers stay aligned.
 
 Every cycle logs the platform name, start/end timing, request and listing
 page counts, status-code counts, retry/backoff delays, pause events,
-discovered vs. persisted jobs, detail failures, pending backlog, catch-up
-cursor and age, last-success age, and snapshot size. Response bodies,
-headers, credentials, and other sensitive payloads are never logged.
+discovered vs. persisted jobs, detail failures/abandonments, pending backlog,
+catch-up cursor and age, last-success age, and snapshot size. The scheduler
+echoes every per-platform `cycle_end`/error line even when the raw child tail
+is flooded with request logs, so each scraper's per-cycle yield stays visible
+in `docker logs`. Response bodies, headers, credentials, and other sensitive
+payloads are never logged.
 
 ## 7.5 Why a subprocess rather than an import
 

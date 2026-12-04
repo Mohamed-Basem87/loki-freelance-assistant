@@ -120,6 +120,15 @@ CLOUDFLARE_UNAVAILABLE_STATUSES = (520, 521, 522, 523, 524)
 # origin for the same interval instead of hammering it every cycle.
 DETAIL_5XX_PAUSE_MIN_FAILURES = 3
 DETAIL_5XX_PAUSE_RATIO = 0.75
+# A card whose detail URL keeps failing on its own (e.g. a deleted project that
+# permanently returns HTTP 500) must not be retried forever. The 5xx batch
+# guard above deliberately does not fire for a single card, so without this
+# cap one dead project is refetched every cycle and consumes the detail
+# budget indefinitely. After this many attempts the card is abandoned: marked
+# seen and retired from the pending queue/snapshot so it cannot be
+# rediscovered. Origin blocks and budget exhaustion are exempt -- only
+# per-card failures count.
+DEFAULT_MAX_DETAIL_ATTEMPTS = 8
 
 
 class BudgetExhausted(RuntimeError):
@@ -570,6 +579,7 @@ class DirectScraper:
     catchup_interval_seconds: float = DEFAULT_CATCHUP_INTERVAL_SECONDS
     catchup_min_gap_seconds: float = DEFAULT_CATCHUP_MIN_GAP_SECONDS
     max_details_per_cycle: int = DEFAULT_MAX_DETAILS_PER_CYCLE
+    max_detail_attempts: int = DEFAULT_MAX_DETAIL_ATTEMPTS
     detail_concurrency: int = DEFAULT_DETAIL_CONCURRENCY
     detail_pacing: float = DEFAULT_DETAIL_PACING_SECONDS
     request_budget_per_cycle: int = DEFAULT_REQUEST_BUDGET_PER_CYCLE
@@ -975,6 +985,7 @@ class DirectScraper:
         current = float(now())
         successes = []
         stale = []
+        abandoned = []
         remaining = {}
         blocked = None
         semaphore = asyncio.Semaphore(max(1, int(self.detail_concurrency)))
@@ -1045,6 +1056,16 @@ class DirectScraper:
                 error=f"{type(error).__name__}: {error}",
                 now=current,
             )
+            entry = remaining[card_id]
+            cap = int(self.max_detail_attempts or 0)
+            if cap > 0 and int(entry.get("attempts") or 0) >= cap:
+                # This card keeps failing on its own. Retire it so a single
+                # dead detail page cannot consume request budget every cycle:
+                # ``run`` marks the id seen and drops it from the snapshot
+                # via the stale list, so it is not rediscovered.
+                del remaining[card_id]
+                abandoned.append(card)
+                metrics["detail_abandoned"] += 1
 
         attempted = len(results)
         if (
@@ -1061,6 +1082,7 @@ class DirectScraper:
                 BLOCKED_5XX_DEFAULT_SECONDS,
                 "upstream-unavailable",
             )
+        stale.extend(abandoned)
         return successes, remaining, blocked, stale
 
     @staticmethod
@@ -1103,6 +1125,7 @@ class DirectScraper:
             "listing_pages": 0,
             "detail_ok": 0,
             "detail_failed": 0,
+            "detail_abandoned": 0,
             "transport_errors": 0,
             "backoff_seconds": 0.0,
             "stale_skipped": 0,
@@ -1357,6 +1380,7 @@ class DirectScraper:
                 stale_skipped=metrics["stale_skipped"],
                 persisted=len(successes),
                 detail_failed=metrics["detail_failed"],
+                detail_abandoned=metrics["detail_abandoned"],
                 pending=len(state["pending"]),
                 snapshot_records=snapshot_size,
                 catchup_page=state["catchup_page"],
@@ -1373,6 +1397,7 @@ class DirectScraper:
                 "stale_skipped": metrics["stale_skipped"],
                 "persisted": len(successes),
                 "pending": len(state["pending"]),
+                "detail_abandoned": metrics["detail_abandoned"],
                 "requests": metrics["requests"],
                 "blocked_until": state.get("blocked_until") or 0.0,
             }

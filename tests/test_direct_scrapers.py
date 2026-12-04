@@ -748,6 +748,57 @@ def test_detail_batch_5xx_pauses_origin_instead_of_retrying_every_cycle(tmp_path
     assert [item["id"] for item in state["pending"]] == ["1", "2", "3"]
 
 
+def test_repeatedly_failing_detail_is_abandoned_after_cap(tmp_path):
+    scraper = _listing_scraper(
+        tmp_path,
+        inline=False,
+        max_catchup_pages=0,
+        max_details_per_cycle=5,
+        max_detail_attempts=3,
+    )
+
+    def handler(url):
+        if "/list?page=" in url:
+            return _html(json.dumps([1]))
+        return _html("permanently broken project", status=500)
+
+    fetcher = FakeFetcher(handler)
+
+    def detail_calls():
+        return [url for url in fetcher.calls if "/project/" in url]
+
+    # One dead detail page is retried per cycle, but only up to the cap.
+    for cycle, now in enumerate((1000.0, 1060.0), start=1):
+        asyncio.run(
+            scraper.run(fetcher=fetcher, now=lambda now=now: now, sleep=SleepRecorder())
+        )
+        state = load_state(scraper.state_file, "Example")
+        assert [item["id"] for item in state["pending"]] == ["1"]
+        assert state["seen"] == []
+        assert state["pending"][0]["attempts"] == cycle
+
+    third = asyncio.run(
+        scraper.run(fetcher=fetcher, now=lambda: 1120.0, sleep=SleepRecorder())
+    )
+
+    # The cap was reached: the card is retired, not requeued.
+    assert third["detail_abandoned"] == 1
+    assert third["pending"] == 0
+    state = load_state(scraper.state_file, "Example")
+    assert state["pending"] == []
+    # Marked seen so the next cycle does not rediscover it.
+    assert state["seen"] == ["1"]
+
+    calls_after_abandon = len(detail_calls())
+    asyncio.run(
+        scraper.run(fetcher=fetcher, now=lambda: 1180.0, sleep=SleepRecorder())
+    )
+    assert len(detail_calls()) == calls_after_abandon, (
+        "an abandoned card must not be fetched again"
+    )
+    assert load_state(scraper.state_file, "Example")["pending"] == []
+
+
 def test_pending_overflow_keeps_oldest_and_holds_catchup_cursor(tmp_path):
     scraper = _listing_scraper(
         tmp_path,
