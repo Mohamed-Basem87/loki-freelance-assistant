@@ -119,11 +119,23 @@ def scraper_data_file(name):
 # The only place to enforce freshness is at discovery, before a stale listing
 # is turned into a job record.
 #
-# Default: 7 days. Aggressive backfill (especially the direct scrapers'
+# Default: 2 days. Aggressive backfill (especially the direct scrapers'
 # catch-up cursor) otherwise walks the entire listing history and delivers
 # days/months-old projects. Unknown/unparseable dates are ALWAYS kept -- a
-# parsing miss must never silently drop a real job.
-MAX_JOB_AGE_DAYS = 7.0
+# parsing miss must never silently drop a real job. Override with the
+# ``MAX_JOB_AGE_DAYS`` environment variable when a different window is
+# needed; every direct platform shares this value.
+def _env_float(name, default):
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        return float(raw)
+    except ValueError:
+        return default
+
+
+MAX_JOB_AGE_DAYS = _env_float("MAX_JOB_AGE_DAYS", 2.0)
 
 _SECONDS_PER_UNIT = {
     "second": 1,

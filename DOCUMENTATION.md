@@ -626,20 +626,26 @@ and Wuzzuf remain independent modules on their original pipeline.
 
 | Platform | Discovery | Details | Identity | Per-cycle bounds |
 | --- | --- | --- | --- | --- |
-| Mostaql | `mostaql.com/projects?page=N`, 25 cards/page | HTML detail, description from `.carda__content` | numeric project id | 25 requests, 10 details, 2 listing pages, 1 catch-up page/10 min |
-| Kafiil | `kafiil.com/projects?page=N`, 10 cards/page | HTML detail, `تفاصيل المشروع` block | numeric project id | 25 requests, 10 details, 2 listing pages, 1 catch-up page/10 min |
-| Freelancer | documented public API `api/projects/0.1/projects/active/` | inline `description` (`full_description=true`) | API numeric id | 10 requests, up to 100 inline details, 2 listing pages, 1 catch-up page/10 min |
-| Nafezly | `nafezly.com/projects?page=N`, 20 cards/page | tolerant JSON-LD `JobPosting` | numeric project id | 25 requests, 10 details, 2 listing pages, 1 catch-up page/10 min |
+| Mostaql | `mostaql.com/projects?page=N`, 25 cards/page | HTML detail, description from `.carda__content` | numeric project id | 25 requests, 10 details, 2 listing pages, 1 catch-up page after a >15-min gap |
+| Kafiil | `kafiil.com/projects?page=N`, 10 cards/page | HTML detail, `تفاصيل المشروع` block | numeric project id | 25 requests, 10 details, 2 listing pages, 1 catch-up page after a >15-min gap |
+| Freelancer | documented public API `api/projects/0.1/projects/active/` | inline `description` (`full_description=true`) | API numeric id | 10 requests, up to 100 inline details, 2 listing pages, 1 catch-up page after a >15-min gap |
+| Nafezly | `nafezly.com/projects?page=N`, 20 cards/page | tolerant JSON-LD `JobPosting` | numeric project id | 25 requests, 10 details, 2 listing pages, 1 catch-up page after a >15-min gap |
 | LinkedIn | existing scraper | existing detail extraction | existing URL | 60s attempt; persisted cooldown on 429/403 |
 | Wuzzuf | existing scraper | existing detail extraction | existing URL | 60s attempt; persisted cooldown on 429/403 |
 
 All six platforms are attempted on the unified 60-second scheduler tick. A
 direct cycle always fetches listing page 1, may fetch one more newer page
 when page 1 contains new cards, and fetches at most one older catch-up page
-every 10 minutes. The request budget is a hard per-cycle cap shared by
-listing and detail requests; when it is exhausted, remaining work stays
-pending for the next cycle. LinkedIn and Wuzzuf skip immediately while a
-rate-limit cooldown is active and resume as soon as it expires.
+(no more often than every 10 minutes) **only when the previous successful
+cycle is more than 15 minutes old**. While cycles keep succeeding, page 1 is
+already current and the catch-up cursor is paused, so the scrapers do not
+walk listing history. Discovery also drops listings that are confidently
+older than the freshness cutoff (default 2 days, override with
+`MAX_JOB_AGE_DAYS`); unknown/unparseable dates are always kept. The request
+budget is a hard per-cycle cap shared by listing and detail requests; when
+it is exhausted, remaining work stays pending for the next cycle. LinkedIn
+and Wuzzuf skip immediately while a rate-limit cooldown is active and
+resume as soon as it expires.
 
 Conservative request estimates per platform:
 
@@ -668,8 +674,11 @@ tracks:
     every poll;
 -   `pending`: discovered cards whose detail fetch/parse failed or was
     budget-limited, retried before newer work;
--   `catchup_page` and `last_catchup_at`: a slow independent sweep over
-    older listing pages so a gap from downtime is eventually revisited;
+-   `catchup_page`, `last_catchup_at`, and `last_success_at`: a slow
+    independent sweep over older listing pages. It runs only after a real
+    gap (no successful cycle for more than 15 minutes), so routine polling
+    does not backfill history; Mostaql also corrects a bumped listing date
+    with the project's first bid before applying the 2-day cutoff;
 -   `blocked_until` / `blocked_reason`: an origin-wide pause set by
     `429`/`403` or a documented `Retry-After`;
 -   `last_success_at`, `last_cycle_at`, and `last_error`: operator
@@ -1695,10 +1704,11 @@ classification / guard can select it
 
 ``` text
 -  Each direct marketplace crawls a bounded window per cycle (page 1 plus
-   at most one newer page, and one older catch-up page every 10 minutes);
-   this is incremental catch-up, not a full-history guarantee. Durable
-   project identity and the pending queue are the real completeness
-   protection.
+   at most one newer page, and one older catch-up page at most every 10
+   minutes and only after a >15-minute gap); this is incremental catch-up,
+   not a full-history guarantee. Discovery keeps only listings newer than
+   the 2-day freshness cutoff. Durable project identity and the pending
+   queue are the real completeness protection.
 -  Telegram recovery caps at 2,000 messages per pass; a CAPPED pass
    is not proof of catch-up.
 -  Neonize processes history batches delivered by `HistorySyncEv`, but it

@@ -10,7 +10,12 @@ Identity is the numeric project id (``/project/<id>``); details are
 fetched through the listing href because the slug is mutable.
 """
 try:
-    from .common import get_attr, scraper_data_file, strip_html_tags
+    from .common import (
+        MAX_JOB_AGE_DAYS,
+        get_attr,
+        scraper_data_file,
+        strip_html_tags,
+    )
     from .direct_common import (
         DirectScraper,
         absolute,
@@ -19,7 +24,12 @@ try:
         node_text,
     )
 except ImportError:  # direct execution: python scraper/nafezly_scraper.py
-    from common import get_attr, scraper_data_file, strip_html_tags
+    from common import (
+        MAX_JOB_AGE_DAYS,
+        get_attr,
+        scraper_data_file,
+        strip_html_tags,
+    )
     from direct_common import (
         DirectScraper,
         absolute,
@@ -39,9 +49,6 @@ STATE_FILE = scraper_data_file("nafezly_seen_jobs_state.json")
 MAX_FORWARD_PAGES = 2
 MAX_CATCHUP_PAGES = 1
 CATCHUP_INTERVAL_SECONDS = 600.0
-# Do not backfill projects older than this, even while the catch-up cursor
-# is still walking the listing history (see common.is_job_stale).
-MAX_JOB_AGE_DAYS = 7.0
 MAX_DETAILS_PER_CYCLE = 10
 DETAIL_CONCURRENCY = 1
 DETAIL_PACING_SECONDS = 1.0

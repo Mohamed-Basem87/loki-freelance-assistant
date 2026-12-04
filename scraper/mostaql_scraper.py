@@ -10,8 +10,15 @@ Identity is the numeric project id (``/project/<id>``). The listing href
 also contains a mutable slug, so details are fetched through the listing
 href while records store the stable id-only URL.
 """
+from datetime import datetime, timezone
+
 try:
-    from .common import get_attr, scraper_data_file, strip_html_tags
+    from .common import (
+        MAX_JOB_AGE_DAYS,
+        get_attr,
+        scraper_data_file,
+        strip_html_tags,
+    )
     from .direct_common import (
         DirectScraper,
         absolute,
@@ -20,7 +27,12 @@ try:
         node_text,
     )
 except ImportError:  # direct execution: python scraper/mostaql_scraper.py
-    from common import get_attr, scraper_data_file, strip_html_tags
+    from common import (
+        MAX_JOB_AGE_DAYS,
+        get_attr,
+        scraper_data_file,
+        strip_html_tags,
+    )
     from direct_common import (
         DirectScraper,
         absolute,
@@ -44,9 +56,6 @@ STATE_FILE = scraper_data_file("mostaql_seen_jobs_state.json")
 MAX_FORWARD_PAGES = 2
 MAX_CATCHUP_PAGES = 1
 CATCHUP_INTERVAL_SECONDS = 600.0
-# Do not backfill projects older than this, even while the catch-up cursor
-# is still walking the listing history (see common.is_job_stale).
-MAX_JOB_AGE_DAYS = 7.0
 MAX_DETAILS_PER_CYCLE = 10
 DETAIL_CONCURRENCY = 1
 DETAIL_PACING_SECONDS = 1.0
@@ -116,6 +125,50 @@ def parse_listing(response):
     return cards
 
 
+def _parse_datetime(value):
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        moment = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return moment
+
+
+def _original_posted(card, response):
+    """Best conservative original-posting timestamp for a Mostaql project.
+
+    ``تاريخ النشر`` on the listing (and in the detail meta row) is bumped
+    when a client republishes a project, so it can make a months-old project
+    look fresh. The first bid on the project cannot predate the project, so
+    the earliest bid timestamp is the closest reliable lower bound: if even
+    that is older than the cutoff, the project is confidently stale.
+    Unknown dates fall back to the listing value and are kept.
+    """
+    candidates = []
+    listing_moment = _parse_datetime(card.get("posted"))
+    if listing_moment is not None:
+        candidates.append(listing_moment)
+    # Scope strictly to the bids block. A generic ``time`` selector could
+    # pick up an unrelated old date and wrongly retire a fresh project, so a
+    # missing/changed bids layout simply yields no correction.
+    nodes = (
+        response.css("ul.bid__meta li.time time[datetime]")
+        if response
+        else []
+    )
+    for node in nodes:
+        moment = _parse_datetime(get_attr(node, "datetime"))
+        if moment is not None:
+            candidates.append(moment)
+    if not candidates:
+        return ""
+    return min(candidates).isoformat(sep=" ")
+
+
 def parse_detail(card, response):
     description = ""
     nodes = response.css(".carda__content")
@@ -125,11 +178,15 @@ def parse_detail(card, response):
         structured = extract_jsonld_jobposting_tolerant(response)
         if structured:
             description = structured.get("description") or ""
-    return {
+    parsed = {
         "title": card.get("title") or "",
         "company": card.get("company") or "",
         "description": description,
     }
+    original = _original_posted(card, response)
+    if original:
+        parsed["posted"] = original
+    return parsed
 
 
 def build_scraper():

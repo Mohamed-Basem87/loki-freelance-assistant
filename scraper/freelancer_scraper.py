@@ -14,10 +14,20 @@ Identity is Freelancer's numeric project id; the public record URL is
 built from ``seo_url`` exactly as the API returns it.
 """
 try:
-    from .common import clean_text, scraper_data_file, strip_html_tags
+    from .common import (
+        MAX_JOB_AGE_DAYS,
+        clean_text,
+        scraper_data_file,
+        strip_html_tags,
+    )
     from .direct_common import DirectScraper
 except ImportError:  # direct execution: python scraper/freelancer_scraper.py
-    from common import clean_text, scraper_data_file, strip_html_tags
+    from common import (
+        MAX_JOB_AGE_DAYS,
+        clean_text,
+        scraper_data_file,
+        strip_html_tags,
+    )
     from direct_common import DirectScraper
 
 
@@ -32,9 +42,6 @@ PER_PAGE = 50
 MAX_FORWARD_PAGES = 2
 MAX_CATCHUP_PAGES = 1
 CATCHUP_INTERVAL_SECONDS = 600.0
-# Do not backfill projects older than this, even while the catch-up cursor
-# is still walking the listing history (see common.is_job_stale).
-MAX_JOB_AGE_DAYS = 7.0
 # Descriptions are inline, so a detail "fetch" costs no HTTP request.
 MAX_DETAILS_PER_CYCLE = 100
 DETAIL_CONCURRENCY = 1

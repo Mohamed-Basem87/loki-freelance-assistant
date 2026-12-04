@@ -129,6 +129,43 @@ def test_mostaql_listing_and_detail_parsing():
     assert parsed["description"] == "Full description"
 
 
+def test_mostaql_detail_uses_earliest_bid_as_original_posted_date():
+    from scraper.mostaql_scraper import parse_detail, parse_listing
+
+    listing = _html(
+        """
+        <div class="project-row">
+          <h2><a href="/project/123-bumped-project">Bumped project</a></h2>
+          <time datetime="2026-12-04 15:37:56">منذ ساعة</time>
+        </div>
+        """
+    )
+    card = parse_listing(listing)[0]
+    detail = _html(
+        """
+        <div class="meta-rows">
+          <div class="meta-row">
+            <div class="meta-value"><time datetime="2026-12-04 15:37:56">منذ ساعة</time></div>
+          </div>
+        </div>
+        <div class="carda__content"><p>Old project, republished</p></div>
+        <div class="media bidder">
+          <ul class="bid__meta list-meta-items">
+            <li class="time"><a class="text-muted"><time datetime="2026-10-18 06:40:18">منذ شهر</time></a></li>
+          </ul>
+        </div>
+        <div class="media bidder">
+          <ul class="bid__meta list-meta-items">
+            <li class="time"><a class="text-muted"><time datetime="2026-10-19 07:00:00">منذ شهر</time></a></li>
+          </ul>
+        </div>
+        """
+    )
+
+    parsed = parse_detail(card, detail)
+    assert parsed["posted"] == "2026-10-18 06:40:18+00:00"
+
+
 def test_kafiil_listing_and_detail_parsing():
     from scraper.kafiil_scraper import parse_detail, parse_listing
 
@@ -386,12 +423,80 @@ def test_stale_known_card_is_removed_from_existing_snapshot(tmp_path):
     assert json.loads(Path(scraper.output_file).read_text(encoding="utf-8")) == []
 
 
-def test_catchup_runs_even_when_page_one_has_no_new_cards(tmp_path):
+def test_detail_corrected_posted_date_retires_a_bumped_listing(tmp_path):
+    def parse_detail(card, response):
+        # Mirrors Mostaql: the card showed a fresh republish date, but the
+        # first bid proves the project itself is much older.
+        return {"description": "old project", "posted": "10 days ago"}
+
+    scraper = _listing_scraper(
+        tmp_path,
+        inline=True,
+        max_catchup_pages=0,
+        max_job_age_days=2,
+        parse_detail=parse_detail,
+    )
+    # The bumped record is already in the snapshot; the corrected date must
+    # remove it instead of persisting it again.
+    Path(scraper.output_file).write_text(
+        json.dumps([{"url": "https://example.invalid/project/1", "title": "Old"}]),
+        encoding="utf-8",
+    )
+    fetcher = FakeFetcher(_page_listing({1: [1]}))
+
+    result = asyncio.run(
+        scraper.run(fetcher=fetcher, now=lambda: 1000.0, sleep=SleepRecorder())
+    )
+
+    assert result["persisted"] == 0
+    assert result["stale_skipped"] == 1
+    # The corrected-stale id is retired: no snapshot record, no retry queue.
+    assert json.loads(Path(scraper.output_file).read_text(encoding="utf-8")) == []
+    state = load_state(scraper.state_file, "Example")
+    assert state["seen"] == ["1"]
+    assert state["pending"] == []
+
+
+def test_catchup_runs_after_a_downtime_gap(tmp_path):
     scraper = _listing_scraper(
         tmp_path,
         max_forward_pages=2,
         max_catchup_pages=1,
         catchup_interval_seconds=600,
+        catchup_min_gap_seconds=900,
+    )
+    atomic_write_json(
+        scraper.state_file,
+        {
+            "seen": ["1", "2"],
+            "pending": [],
+            "catchup_page": 3,
+            "last_catchup_at": 1000.0,
+            # Last successful cycle was two hours before this run.
+            "last_success_at": 1000.0,
+        },
+    )
+    fetcher = FakeFetcher(_page_listing({1: [1], 2: [2], 3: [3]}))
+
+    result = asyncio.run(
+        scraper.run(fetcher=fetcher, now=lambda: 8200.0, sleep=SleepRecorder())
+    )
+
+    assert result["persisted"] == 1
+    assert fetcher.calls[-1].endswith("page=3")
+    state = load_state(scraper.state_file, "Example")
+    assert state["seen"] == ["1", "2", "3"]
+    assert state["catchup_page"] == 4
+    assert state["last_catchup_at"] == 8200.0
+
+
+def test_catchup_is_paused_while_cycles_keep_succeeding(tmp_path):
+    scraper = _listing_scraper(
+        tmp_path,
+        max_forward_pages=2,
+        max_catchup_pages=1,
+        catchup_interval_seconds=600,
+        catchup_min_gap_seconds=900,
     )
     atomic_write_json(
         scraper.state_file,
@@ -400,6 +505,8 @@ def test_catchup_runs_even_when_page_one_has_no_new_cards(tmp_path):
             "pending": [],
             "catchup_page": 3,
             "last_catchup_at": 0.0,
+            # The previous cycle succeeded 60s ago, so page 1 is current.
+            "last_success_at": 940.0,
         },
     )
     fetcher = FakeFetcher(_page_listing({1: [1], 2: [2], 3: [3]}))
@@ -408,11 +515,12 @@ def test_catchup_runs_even_when_page_one_has_no_new_cards(tmp_path):
         scraper.run(fetcher=fetcher, now=lambda: 1000.0, sleep=SleepRecorder())
     )
 
-    assert result["persisted"] == 1
-    assert fetcher.calls[-1].endswith("page=3")
+    assert result["persisted"] == 0
+    assert all(not url.endswith("page=3") for url in fetcher.calls)
     state = load_state(scraper.state_file, "Example")
-    assert state["seen"] == ["1", "2", "3"]
-    assert state["catchup_page"] == 4
+    # Cursor and catch-up timestamp are unchanged; no history was walked.
+    assert state["catchup_page"] == 3
+    assert state["last_catchup_at"] == 0.0
 
 
 def test_snapshot_failure_does_not_advance_seen_or_cursor(tmp_path):

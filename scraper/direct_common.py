@@ -62,6 +62,11 @@ except ImportError:  # pragma: no cover - requirements pin curl_cffi
 
 
 DEFAULT_CATCHUP_INTERVAL_SECONDS = 600.0
+# Catch-up only recovers a real gap. While successful cycles keep landing,
+# page-1 polling is already current and walking older pages is just a slow
+# history backfill. The gate opens when the last successful cycle is older
+# than this threshold (e.g. the process was down, paused, or blocked).
+DEFAULT_CATCHUP_MIN_GAP_SECONDS = 900.0
 DEFAULT_MAX_FORWARD_PAGES = 2
 DEFAULT_MAX_CATCHUP_PAGES = 1
 DEFAULT_MAX_DETAILS_PER_CYCLE = 20
@@ -452,6 +457,7 @@ class DirectScraper:
     max_forward_pages: int = DEFAULT_MAX_FORWARD_PAGES
     max_catchup_pages: int = DEFAULT_MAX_CATCHUP_PAGES
     catchup_interval_seconds: float = DEFAULT_CATCHUP_INTERVAL_SECONDS
+    catchup_min_gap_seconds: float = DEFAULT_CATCHUP_MIN_GAP_SECONDS
     max_details_per_cycle: int = DEFAULT_MAX_DETAILS_PER_CYCLE
     detail_concurrency: int = DEFAULT_DETAIL_CONCURRENCY
     detail_pacing: float = DEFAULT_DETAIL_PACING_SECONDS
@@ -596,12 +602,14 @@ class DirectScraper:
         * **Forward scan.** Page 1 is always fetched. If it contains new
           cards, a few newer pages are fetched to absorb a burst. This is
           what keeps a 60-second cycle current.
-        * **Catch-up cursor.** Every ``catchup_interval_seconds`` one older
-          page is revisited and the cursor advances. This runs even while
-          page 1 keeps producing new cards, so a gap from downtime is
-          slowly walked back instead of never being revisited. It never
-          scans the whole history in one cycle, and it wraps to page 2 when
-          the listing is exhausted.
+        * **Catch-up cursor.** One older page is revisited at most every
+          ``catchup_interval_seconds``, and only after a real gap: the last
+          successful cycle must be older than
+          ``catchup_min_gap_seconds``. While cycles keep succeeding, page 1
+          polling already covers new listings, so walking older pages would
+          just backfill history. After downtime/pausing the cursor walks
+          the missed window back without scanning the whole history in one
+          cycle, and wraps to page 2 when the listing is exhausted.
 
         Nothing here persists state; the caller persists the returned
         cursor only after the snapshot containing the discovered records
@@ -691,9 +699,17 @@ class DirectScraper:
 
         catchup_page = max(2, int(state.get("catchup_page") or 2))
         last_catchup = float(state.get("last_catchup_at") or 0.0)
-        catchup_due = (current - last_catchup) >= float(
+        last_success = float(state.get("last_success_at") or 0.0)
+        interval_elapsed = (current - last_catchup) >= float(
             self.catchup_interval_seconds
         )
+        # A zero ``last_success_at`` means fresh/unknown state: start from
+        # page 1 polling instead of assuming a gap and backfilling history.
+        gap_elapsed = (
+            last_success > 0
+            and (current - last_success) >= float(self.catchup_min_gap_seconds)
+        )
+        catchup_due = interval_elapsed and gap_elapsed
         if catchup_due and self.max_catchup_pages > 0:
             page = catchup_page
             end_page = page + self.max_catchup_pages - 1
@@ -737,6 +753,7 @@ class DirectScraper:
             new=len(new_cards),
             stale_skipped=len(stale_cards),
             catchup_page=cursor_updates.get("catchup_page"),
+            catchup_due=catchup_due,
             catchup_age_s=_format_seconds(
                 current - float(state.get("last_catchup_at") or 0.0)
             ),
@@ -788,6 +805,7 @@ class DirectScraper:
     ):
         current = float(now())
         successes = []
+        stale = []
         remaining = {}
         blocked = None
         semaphore = asyncio.Semaphore(max(1, int(self.detail_concurrency)))
@@ -813,6 +831,20 @@ class DirectScraper:
         for card, parsed, error in results:
             card_id = self._card_id(card)
             if error is None:
+                # Some listings expose a bumped/edited date on the card but
+                # a more reliable original date on the detail page (Mostaql
+                # republish). A parser may return ``posted`` with that
+                # corrected value; only a confidently stale result is
+                # dropped, and it is not queued for retry.
+                corrected_posted = (parsed or {}).get("posted")
+                if corrected_posted and is_job_stale(
+                    corrected_posted,
+                    now=current,
+                    max_age_days=self.max_job_age_days,
+                ):
+                    stale.append(card)
+                    metrics["stale_skipped"] += 1
+                    continue
                 try:
                     record = self._build_record(card, parsed)
                 except Exception as exc:
@@ -842,7 +874,7 @@ class DirectScraper:
                 now=current,
             )
 
-        return successes, remaining, blocked
+        return successes, remaining, blocked, stale
 
     @staticmethod
     def _pending_entry(card, *, error, now):
@@ -1003,8 +1035,9 @@ class DirectScraper:
             successes = []
             remaining = {}
             blocked = None
+            detail_stale = []
             if selected:
-                successes, remaining, blocked = await self._process_details(
+                successes, remaining, blocked, detail_stale = await self._process_details(
                     selected,
                     budget=budget,
                     metrics=metrics,
@@ -1012,6 +1045,14 @@ class DirectScraper:
                     now=now,
                     sleep=sleep,
                 )
+            # A detail page can reveal that a listing was republished on top
+            # of an old project. Retire those from the snapshot and mark them
+            # seen exactly like a stale listing card, so they are not retried.
+            for card in detail_stale:
+                card_id = self._card_id(card)
+                if card_id:
+                    stale_ids.add(card_id)
+                    stale_cards.append(card)
             for card in queue[len(selected) :]:
                 card_id = self._card_id(card)
                 if card_id:
