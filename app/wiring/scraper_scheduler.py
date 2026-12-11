@@ -3,11 +3,11 @@
 The scraper (scraper/scraper.py) and its deps now live inside the image,
 so no host cron / host-side scraper is needed: this worker runs the
 scraper as a subprocess on the same cadence the FileJobSource pollers read
-its snapshots (config job-source poll_interval; 60s for the four direct
-marketplaces, which is the minimum whenever any of them is enabled). The
+its snapshots (the minimum enabled scraper-source poll interval). The
 launcher attempts every platform on each tick and applies a durable
-per-origin cooldown when LinkedIn/Wuzzuf push back with 429/403, so they
-can share the 60s tick without being hammered. The whole ingestion pipeline
+per-origin cooldown when LinkedIn/Wuzzuf push back with 429/403 or Upwork
+discovery is blocked, so they can share the 60s tick without being hammered.
+The whole ingestion pipeline
 stays inside the container.
 
 Why a subprocess and not an import:

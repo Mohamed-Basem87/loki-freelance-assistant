@@ -91,9 +91,9 @@ MAX_RETRY_AFTER_SECONDS = 86_400.0
 
 # Cloudflare-fronted marketplaces can accept one curl_cffi browser fingerprint
 # and challenge another (during the Dec 2026 Nafezly incident the page served
-# 200 to chrome133a/safari while chrome136 got a challenge/5xx). Mirror the
-# Upwork workaround: try these profiles in order on a bot challenge and keep
-# the first one that works. This is a best-effort client-compatibility retry,
+# 200 to chrome133a/safari while chrome136 got a challenge/5xx). On positive
+# challenge evidence, this shared client tries the pinned profiles in order
+# and keeps the first one that works. This is a bounded compatibility retry,
 # not a way around access controls.
 PINNED_IMPERSONATIONS = ("chrome136", "chrome133a", "safari")
 DEFAULT_IMPERSONATION = "chrome"
@@ -224,9 +224,9 @@ class DirectHttpClient:
 
     Cloudflare-fronted marketplaces sometimes challenge one curl_cffi browser
     fingerprint while serving another normally. On a challenge we retry the
-    pinned profiles in order and remember the first one that works, mirroring
-    the Upwork workaround. It is a client-compatibility retry only: there is
-    no CAPTCHA solving, proxy/IP rotation, or access-control bypass.
+    pinned profiles in order and remember the first one that works. This is a
+    bounded client-compatibility retry: there is no CAPTCHA solving, proxy/IP
+    rotation, or access-control bypass.
     """
 
     def __init__(

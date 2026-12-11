@@ -139,12 +139,9 @@ Application startup (app.bot.run)
       +--------------> Telegram worker ---------+
       |                (TelegramChannelWorker)  |
       |                                          |
-      +--------------> Direct source workers ---+
-      |                (mostaql/kafiil/          |
-      |                 freelancer/nafezly)      |
-      |                                          |
-      +--------------> Legacy source workers ---+
-      |                (linkedin/wuzzuf)         |
+      +--------------> Scraper file-source workers+
+      |                (mostaql/kafiil/nafezly/  |
+      |                 upwork/linkedin/wuzzuf)  |
       |                                          |
       +--------------> Scraper scheduler -------+  (only when a
       |                                          |   scraper_file source
@@ -181,9 +178,9 @@ shutdown hooks run exactly once.
   Telegram worker                     Live Telegram ingestion, startup
                                       recovery, bounded reconnect
 
-  Source workers                      Generic poll loop per configured
-  (mostaql/kafiil/freelancer/         `JobSource`; parse -> `process_job()`
-  nafezly/linkedin/wuzzuf)            (one independent source each)
+  Source workers                      Generic poll loop per enabled
+  (mostaql/kafiil/nafezly/upwork/     `JobSource`; parse -> `process_job()`
+  linkedin/wuzzuf)                    (one independent source each)
 
   Scraper scheduler                   Runs the in-image scraper launcher
                                       as a subprocess and keeps every
@@ -309,15 +306,14 @@ Telegram adapter
 Common job model <----------+
       ^                     |
       |                     |
-Direct marketplaces        |
+Direct marketplace sources |
 (Mostaql/Kafiil/Nafezly/   |
- Freelancer/LinkedIn/      |
- Wuzzuf)                   |
+ Upwork)                   |
       |                     |
       v                     |
-In-container direct        |
-scraper -> per-site JSON   |
-snapshot                   |
+In-container scraper       |
+(shared engine / Upwork)   |
+-> per-site JSON snapshot  |
       |                     |
       v                     |
 Per-site file adapter -----+
@@ -343,19 +339,18 @@ classification and notification logic.
 
 -   **Telegram:** event-driven live ingestion plus durable startup
     recovery.
--   **Marketplace scrapers (Mostaql, Kafiil, Freelancer, Nafezly, LinkedIn,
-    Wuzzuf):** each
-    platform has its own scraper module, settings, snapshot, durable
-    cursor/pending state, and `JobSource` adapter. Mostaql/Kafiil/Nafezly
-    use public HTML listings and detail pages; Freelancer uses its
-    documented public projects API. Each uses its own site-specific scraper;
-    one platform's failure stops another.
-    The in-container scrapers produce curated JSON snapshots that their
-    file-backed adapters poll every 60 seconds. They share the unified
-    60-second launcher tick; a 429/403 from an origin
-    triggers a persisted cooldown (5 minutes, doubling per consecutive hit,
-    capped at 40 minutes, honoring `Retry-After`) instead of a hardcoded
-    300-second gate.
+-   **Marketplace scrapers (Mostaql, Kafiil, Nafezly, Upwork, LinkedIn,
+    Wuzzuf):** each active platform has its own scraper module, settings,
+    snapshot, and `JobSource` adapter. Freelancer remains configured but
+    disabled. Mostaql/Kafiil/Nafezly share the direct-scraper engine; Upwork
+    has a separate bounded search/detail flow; LinkedIn and Wuzzuf retain
+    their legacy extractors. One platform's failure does not stop another.
+    The in-container scrapers produce curated JSON snapshots. File-backed
+    adapters poll at their configured intervals; the scraper launcher runs
+    every 60 seconds in the current configuration. LinkedIn/Wuzzuf 429/403
+    responses and blocked Upwork discovery trigger a persisted launcher
+    cooldown (5 minutes, doubling per consecutive hit, capped at 40 minutes)
+    instead of a hardcoded 300-second gate.
 -   **WhatsApp groups/chats (Neonize):** a dedicated live worker
     (`NeonizeChannelWorker`) driving the Neonize SDK: QR login on first
     run, joined-group discovery logged at connect time, bounded reconnect
@@ -385,16 +380,19 @@ selected/overridden in the environment (`JOB_SOURCES`,
 `JOB_SOURCE_<ID>_POLL_INTERVAL`, `JOB_SOURCE_<ID>_ENABLED`). A job source
 runs only when it is both `enabled` and present in `ENABLED_WORKERS`.
 
-The direct sources use these independent snapshot paths:
+The enabled scraper sources use these independent snapshot paths:
 
 ``` text
 database/scraper/mostaql_jobs.json
 database/scraper/kafiil_jobs.json
-database/scraper/freelancer_jobs.json
 database/scraper/nafezly_jobs.json
+database/scraper/upwork_jobs.json
 database/scraper/linkedin_jobs.json
 database/scraper/wuzzuf_jobs.json
 ```
+
+Freelancer remains configured but disabled; it has no active scraper or
+file-source worker.
 
 Each has its own runtime state file
 (`database/scraper/<platform>_seen_jobs_state.json`) and the launcher
@@ -566,11 +564,12 @@ on which history batches the SDK emits; this is not a completeness guarantee.
 
 # 6. Marketplace Scraping Architecture
 
-Mostaql, Kafiil, Nafezly, Freelancer, LinkedIn, and Wuzzuf each have an
-independent scraper module, launcher entry, durable state, and JSON snapshot.
-The four direct scrapers share the bounded discovery and recovery pipeline;
-LinkedIn and Wuzzuf retain their own platform-specific extraction modules.
-All six snapshots are read by their matching file-backed `JobSource` and
+Mostaql, Kafiil, Nafezly, Upwork, LinkedIn, and Wuzzuf are the six enabled
+marketplace sources. Freelancer remains in configuration but is disabled.
+Mostaql, Kafiil, and Nafezly share the bounded discovery and recovery
+pipeline; Upwork uses a separate bounded search/detail flow, while LinkedIn
+and Wuzzuf retain their platform-specific extraction modules. All six
+snapshots are read by their matching file-backed `JobSource` and
 enter the same `process_job()` pipeline as channel messages. No external job
 aggregator is part of this ingestion architecture.
 
@@ -578,11 +577,13 @@ aggregator is part of this ingestion architecture.
 
 # 7. Marketplace Scraper Pipeline
 
-All six marketplaces are independent scraper sources. Mostaql, Kafiil,
-Freelancer, and Nafezly share the common direct-source pipeline; LinkedIn and
-Wuzzuf use dedicated extraction modules. All six share the unified 60-second
-launcher tick. Politeness is per origin rather than a hardcoded interval:
-when a site returns `429`/`403` (or a `Retry-After`), the launcher
+All six enabled marketplaces are independent scraper sources. Mostaql,
+Kafiil, and Nafezly share the common direct-source pipeline; Upwork has a
+separate bounded implementation, and LinkedIn and Wuzzuf use dedicated
+extraction modules. Freelancer is disabled. The launcher attempts every
+active scraper on its unified 60-second tick. Politeness is per origin:
+when LinkedIn or Wuzzuf returns `429`/`403`, or Upwork discovery is blocked,
+the launcher
 persists a cooldown for that platform (5 minutes, doubling per consecutive
 hit, capped at 40 minutes) and skips it until the cooldown expires. A clean
 run clears the cooldown, so a throttled origin recovers automatically
@@ -599,14 +600,14 @@ Launch scraper subprocess (scraper/scraper.py)
       |
       +------+--------+----------+---------+-----------+-----------+
       v      v        v          v         v           v
-  Mostaql  Kafiil  Freelancer  Nafezly   LinkedIn     Wuzzuf
-   direct   direct   direct     direct   (cooldown)  (cooldown)
-      |      |        |          |         |           |
+  Mostaql  Kafiil  Nafezly  Upwork       LinkedIn     Wuzzuf
+   direct   direct   direct  separate     (cooldown)  (cooldown)
+      |      |        |       |             |           |
       v      v        v          v         v           v
-  mostaql kafiil freelancer nafezly  linkedin    wuzzuf
-  _jobs   _jobs    _jobs      _jobs    _jobs       _jobs
-   .json   .json    .json      .json    .json       .json
-      |      |        |          |         |           |
+  mostaql kafiil nafezly upwork   linkedin    wuzzuf
+  _jobs   _jobs   _jobs   _jobs    _jobs       _jobs
+   .json   .json   .json   .json    .json       .json
+      |      |       |       |         |           |
       +------+--------+----------+---------+-----------+
                              |
                     One file JobSource per platform
@@ -615,12 +616,12 @@ Launch scraper subprocess (scraper/scraper.py)
                     Shared Job Pipeline
 ```
 
-Each platform module owns only its URLs and parsers
-(`scraper/mostaql_scraper.py`, `kafiil_scraper.py`,
-`freelancer_scraper.py`, `nafezly_scraper.py`). The bounded discovery
-engine, durable pending queue, request budgets, retries, `Retry-After`
-handling, and atomic writes live in `scraper/direct_common.py`. LinkedIn
-and Wuzzuf remain independent modules on their original pipeline.
+Mostaql, Kafiil, and Nafezly own their URLs and parsers while sharing the
+bounded discovery engine, durable pending queue, request budgets, retries,
+`Retry-After` handling, and atomic writes in `scraper/direct_common.py`.
+Upwork owns its separate bounded page/detail flow and per-URL detail cache.
+LinkedIn and Wuzzuf remain independent legacy modules. Freelancer's scraper
+and source adapter remain available but are disabled in the current config.
 
 ## 7.1 Per-platform sources and request bounds
 
@@ -628,13 +629,14 @@ and Wuzzuf remain independent modules on their original pipeline.
 | --- | --- | --- | --- | --- |
 | Mostaql | `mostaql.com/projects?page=N`, 25 cards/page | HTML detail, description from `.carda__content` | numeric project id | 25 requests, 10 details, 2 listing pages, 1 catch-up page after a >15-min gap |
 | Kafiil | `kafiil.com/projects?page=N`, 10 cards/page | HTML detail, `تفاصيل المشروع` block | numeric project id | 25 requests, 10 details, 2 listing pages, 1 catch-up page after a >15-min gap |
-| Freelancer | documented public API `api/projects/0.1/projects/active/` | inline `description` (`full_description=true`) | API numeric id | 10 requests, up to 100 inline details, 2 listing pages, 1 catch-up page after a >15-min gap |
 | Nafezly | `nafezly.com/projects?page=N`, 20 cards/page | tolerant JSON-LD `JobPosting` | numeric project id | 25 requests, 10 details, 2 listing pages, 1 catch-up page after a >15-min gap |
+| Upwork | guest search at `/nx/search/jobs/` | detail JSON-LD/DOM, falls back to card description | URL job id | up to 3 listing pages and 15 detail targets per run; bounded retries/profile fallbacks; separate detail cooldown |
 | LinkedIn | existing scraper | existing detail extraction | existing URL | 60s attempt; persisted cooldown on 429/403 |
 | Wuzzuf | existing scraper | existing detail extraction | existing URL | 60s attempt; persisted cooldown on 429/403 |
+| Freelancer | disabled in current config | not run | API numeric id | no requests while disabled |
 
-All six platforms are attempted on the unified 60-second scheduler tick. A
-direct cycle always fetches listing page 1, may fetch one more newer page
+All six enabled platforms are attempted on the unified 60-second scheduler tick. A
+shared-engine direct cycle always fetches listing page 1, may fetch one more newer page
 when page 1 contains new cards, and normally fetches at most one older
 catch-up page (no more often than every 10 minutes). Catch-up opens **only
 when the previous successful cycle is more than 15 minutes old**; once open
@@ -648,11 +650,14 @@ do not walk listing history. Discovery also drops listings that are
 confidently older than the freshness cutoff (default 2 days, override with
 `MAX_JOB_AGE_DAYS`; non-finite values fall back to the default, and a
 non-positive value disables the cutoff); unknown/unparseable dates are
-always kept. The request budget is a hard per-cycle cap shared by listing
-and detail requests, including each extra browser-profile fallback attempt;
-when it is exhausted, remaining work stays pending for the next cycle.
-LinkedIn and Wuzzuf skip immediately while a rate-limit cooldown is active
-and resume as soon as it expires.
+always kept. For these shared-engine sources, the request budget is a hard
+per-cycle cap across listing and detail requests, including profile
+fallbacks; when exhausted, remaining work stays pending for the next cycle.
+Upwork searches at most three recency-sorted pages per run and enriches at
+most 15 jobs. Its detail cache and ten-minute detail cooldown are independent
+of the shared-engine cursor/pending state. LinkedIn, Wuzzuf, and blocked
+Upwork discovery skip while a launcher cooldown is active and resume when it
+expires. Freelancer has no active scrape cycle.
 
 Conservative request estimates per platform:
 
@@ -660,9 +665,9 @@ Conservative request estimates per platform:
     requests plus up to 10 paced detail requests per cycle; at 1,440
     cycles/day that is roughly 1,500-17,000 requests/day depending on
     novelty, with a hard ceiling of 36,000/day (25 x 1,440).
--   Freelancer: typically 1-3 listing requests per cycle and no detail
-    requests, roughly 1,500-4,300/day, with a hard ceiling of 14,400/day
-    (10 x 1,440).
+-   Upwork: at most three listing pages and 15 detail targets per run. Each
+    request has bounded retries/profile fallbacks, but Upwork does not use
+    the shared engine's hard per-cycle request counter.
 -   LinkedIn/Wuzzuf: attempted every 60 seconds, but a 429/403 or
     `Retry-After` puts the origin into a persisted cooldown (5 minutes
     doubling to a 40-minute cap), so sustained push-back reduces the real
@@ -674,8 +679,8 @@ less traffic.
 
 ## 7.2 Incremental discovery, cursors, and recovery
 
-Discovery is newest-first but bounded. A durable per-platform state file
-tracks:
+For Mostaql, Kafiil, and Nafezly, discovery is newest-first but bounded. A
+durable per-platform state file tracks:
 
 -   `seen`: project ids already persisted, so a card is not refetched on
     every poll;
@@ -706,7 +711,8 @@ tracks:
 -   `last_success_at`, `last_cycle_at`, and `last_error`: operator
     diagnostics.
 
-The snapshot is written first. Only after that write succeeds are the
+For those shared-engine sources, the snapshot is written first. Only after
+that write succeeds are the
 corresponding ids added to `seen` and the cursor/state persisted. If the
 snapshot write fails, no progress is recorded, so the same jobs are
 rediscovered. A capped pending queue keeps the oldest entries and does not
@@ -725,56 +731,52 @@ paths so writers and readers stay aligned.
 
 ## 7.3 Politeness, rate limits, and robots
 
--   Only public listing/detail pages and Freelancer's documented public
-    API are used. Mostaql `/search*` and `/ajax/` are not requested;
+-   Mostaql/Kafiil/Nafezly use their public listing/detail paths. Freelancer's
+    documented public API remains available in its scraper but is disabled
+    in the current config. Mostaql `/search*` and `/ajax/` are not requested;
     Freelancer's disallowed `/jobs/?*` and `/projects/browse.php*` paths
     are not requested; Kafiil authentication/non-content paths are not
-    requested; Nafezly's robots policy allows the used paths.
--   Requests are paced (default 1.0s between detail requests) with
-    concurrency 1 per HTML platform, and each cycle has a hard budget.
-    Every underlying request counts against it, including retries and
-    browser-profile fallback attempts, so a challenged cycle cannot exceed
-    the configured cap.
--   Transient failures get a bounded exponential backoff with jitter.
-    `Retry-After` is honored and capped, and `429`/`403` pause the whole
-    origin for the indicated (or conservative default) interval.
--   Cloudflare-fronted origins are handled conservatively. A browser-fingerprint
-    challenge may be answered by trying the pinned `curl_cffi` profiles in
-    order (`chrome136`, `chrome133a`, `safari`) and reusing the first that
-    succeeds; this is a client-compatibility retry, not a challenge bypass.
-    Fallback is attempted only with positive challenge evidence -- a
-    `cf-mitigated` response header or a known interstitial marker. A bare
-    `401`/`403` is treated as a refusal, as is a bare nonstandard `999`
-    response; refusals trigger the normal cooldown without probing other
-    fingerprints. The first successful profile is saved in the scraper's
-    durable per-origin state and reused across polling cycles. Cloudflare
-    edge/origin errors (`520`-`524`, e.g. `522` connection timed out) are
-    retried, then pause that origin for 10 minutes instead of failing the
-    run. An upstream `5xx`
-    that escapes discovery/catch-up after retries pauses the origin for the
-    same interval, so one marketplace's outage cannot mark the scheduler
-    worker dead or flip the container to unhealthy. A single bad detail page
-    stays a per-card retry; when most of a detail batch fails with a generic
-    `5xx` (at least 3 failures and >=75% of the batch), the detail endpoint
-    is treated as down and the origin pauses for 10 minutes instead of being
-    retried every polling cycle. A card that fails on its own repeatedly is
-    abandoned after a bounded number of attempts (8) and recorded as seen, so
-    a permanently broken project is not hammered indefinitely.
--   There is no CAPTCHA solving, access-control bypass, proxy/IP
-    rotation, or other evasion. If a site refuses or rate-limits the
-    client, processing pauses and the condition is logged; it is not
-    worked around. An IP-level block cannot be prevented by this code.
+    requested; Nafezly's robots policy allows the used paths. Upwork is a
+    documented exception in the current code: its guest search uses `/nx/`,
+    which the scraper module says is disallowed by Upwork's robots.txt. The
+    implementation remains best-effort; an authorized API/partner feed is
+    the intended alternative if available.
+-   The shared-engine HTML scrapers use concurrency 1, pacing, and a hard
+    per-cycle request budget; every underlying request counts against it.
+    Upwork uses concurrency 2, 1.0s listing pacing, 1.5s detail pacing, at
+    most three pages and 15 detail targets per run, plus bounded retries and
+    profile fallbacks. It has no shared-engine request counter.
+-   The shared direct engine uses bounded exponential backoff with jitter,
+    honors capped `Retry-After` values, and pauses an origin after access
+    refusals, rate limits, or Cloudflare errors. LinkedIn and Wuzzuf use the
+    launcher cooldown after 429/403 signals. Blocked Upwork discovery uses
+    that launcher cooldown; its detail flow has a separate ten-minute
+    cooldown after a run of blocked/failed detail responses.
+-   In the shared direct engine, fingerprint fallback requires positive
+    challenge evidence, and the successful profile is saved in durable
+    per-origin state. A bare 401/403/999 is treated as refusal. That engine
+    retries Cloudflare edge/origin errors and pauses the origin; it also
+    retires repeatedly failing individual details after a bounded number of
+    attempts. These cursor, retry, and origin-pause rules do not apply to
+    Upwork's separate implementation.
+-   Upwork's current code retries its pinned browser profiles after a
+    challenge marker or a 401/403/999 response, and remembers the working
+    profile only for the process. This differs from the shared engine. It
+    does not solve CAPTCHAs or rotate proxies/IPs. Because the Upwork search
+    path is documented in the scraper as robots-disallowed, treat this as a
+    source-specific exception whose use must remain consistent with the
+    site's access rules.
 
 ## 7.4 Per-platform logging
 
-Every cycle logs the platform name, start/end timing, request and listing
-page counts, status-code counts, retry/backoff delays, pause events,
-discovered vs. persisted jobs, detail failures/abandonments, pending backlog,
-catch-up cursor and age, last-success age, and snapshot size. The scheduler
-echoes every per-platform `cycle_end`/error line even when the raw child tail
-is flooded with request logs, so each scraper's per-cycle yield stays visible
-in `docker logs`. Response bodies, headers, credentials, and other sensitive
-payloads are never logged.
+Shared-engine cycles log request and listing counts, status codes, retry and
+pause events, discovered/persisted jobs, detail failures, pending backlog,
+catch-up state, and snapshot size. Upwork logs page results, detail progress,
+discovery/output totals, alerts, and duration; LinkedIn/Wuzzuf retain their
+platform-specific logs. The scheduler echoes each per-platform `cycle_end` or
+error line even when the raw child tail is flooded with request logs, so the
+per-platform outcome stays visible in `docker logs`. Response bodies,
+credentials, and other sensitive payloads are not logged.
 
 ## 7.5 Why a subprocess rather than an import
 
@@ -787,8 +789,9 @@ payloads are never logged.
 
 The scraper is intentionally curated around detail extraction rather
 than treating a listing card as a complete job. Mostaql, Kafiil, and
-Nafezly fetch each project's detail page; Freelancer uses the API's inline
-full description. LinkedIn guest search is restricted to the newest
+Nafezly fetch each project's detail page; Upwork falls back to its card
+description when guest detail extraction is blocked or unavailable. Freelancer
+is disabled. LinkedIn guest search is restricted to the newest
 postings (newest-first, last 24h) and only head-slices detail fetches; a
 Wuzzuf description can legitimately reach the scraper's 200K-char cap.
 
@@ -1753,13 +1756,15 @@ classification / guard can select it
 ## 21.2 Known boundaries and follow-ups
 
 ``` text
--  Each direct marketplace crawls a bounded window per cycle (page 1 plus
+-  Mostaql, Kafiil, and Nafezly crawl a bounded window per cycle (page 1 plus
    at most one newer page, and one older catch-up page at most every 10
    minutes). Catch-up opens only after a >15-minute gap, then stays open
    across successful cycles until the missed window is fully walked; this
    is incremental catch-up, not a full-history guarantee. Discovery keeps
    only listings newer than the 2-day freshness cutoff. Durable project
    identity and the pending queue are the real completeness protection.
+-  Upwork scans at most three recency-sorted pages and enriches up to 15
+   details per run; it has no historical catch-up cursor.
 -  Telegram recovery caps at 2,000 messages per pass; a CAPPED pass
    is not proof of catch-up.
 -  Neonize processes history batches delivered by `HistorySyncEv`, but it
@@ -1781,7 +1786,7 @@ classification / guard can select it
 ``` text
 SOURCES
 Telegram (event-driven)
-Mostaql/Kafiil/Nafezly/Freelancer/LinkedIn/Wuzzuf (per-site snapshots)
+Mostaql/Kafiil/Nafezly/Upwork/LinkedIn/Wuzzuf (per-site snapshots)
 WhatsApp (live channel events and history batches)
         |
         v

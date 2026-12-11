@@ -113,9 +113,12 @@ UPWORK_LOCATION_PLACEHOLDER = "Anywhere"
 
 UPWORK_DETAIL_CACHE_FILE = str(scraper_data_file("upwork_detail_cache.json"))
 UPWORK_CACHE_FIELDS = (
+    "Title",
     "Company",
     "DatePosted",
     "ClientLocation",
+    "Description",
+    "DescriptionSource",
     "DetailStatus",
     "DetailFetcher",
 )
@@ -209,6 +212,14 @@ def _apply_cached_upwork_detail(job, cache):
     entry = (cache.get("entries") or {}).get(job.get("Link") or "")
     if not entry:
         return False
+    # Older cache entries contain metadata only. Treat them as misses so a
+    # fresh detail fetch can restore the description instead of silently
+    # downgrading the current search-card record.
+    if not entry.get("Description") or entry.get("DescriptionSource") not in {
+        "detail_jsonld",
+        "detail_dom",
+    }:
+        return False
     for field in UPWORK_CACHE_FIELDS:
         value = entry.get(field)
         if value:
@@ -222,16 +233,20 @@ def _apply_cached_upwork_detail(job, cache):
 def _remember_upwork_detail(job, cache):
     """Persist a successful detail enrichment for future runs.
 
-    Only jobs that actually went through a detail fetch may be cached.
-    Search-card jobs carry a usable description but no DatePosted/client
-    country; caching those would make every later run serve them from
-    cache and never enrich them. ``DetailStatus`` is set by both detail
-    parsers and by the failure handler, so its presence is the marker of
-    an attempted fetch; blocked/errored fetches are never cached.
+    Only jobs with a parsed detail description are cached. A status code
+    alone does not prove extraction succeeded, and card-only descriptions
+    must remain eligible for detail enrichment on a later run.
     """
     if job.get("DetailBlocked") or job.get("DetailError"):
         return False
     if not job.get("DetailStatus"):
+        return False
+    if not job.get("Description") or job.get("DescriptionSource") not in {
+        "detail_jsonld",
+        "detail_dom",
+    }:
+        # An HTTP 200 with no recognized description is not a successful
+        # enrichment; retry it on a later cycle.
         return False
     url = job.get("Link") or ""
     if not url:
@@ -367,6 +382,7 @@ async def fetch_upwork(
     url,
     semaphore,
     pacing=0.0,
+    abort=None,
 ):
     """
     Fetch one Upwork URL with the same guardrails as the other sources.
@@ -383,6 +399,9 @@ async def fetch_upwork(
 
     async with semaphore:
 
+        if abort is not None and abort.get("flag"):
+            return None, "detail fetch skipped after block streak"
+
         if pacing:
 
             await asyncio.sleep(
@@ -393,6 +412,9 @@ async def fetch_upwork(
         tried_impersonations = []
 
         while True:
+
+            if abort is not None and abort.get("flag"):
+                return None, "detail fetch skipped after block streak"
 
             impersonation = UPWORK_IMPERSONATION
 
@@ -1189,6 +1211,12 @@ async def scrape_upwork():
                 f"{result['error']}"
             )
 
+            if _looks_like_discovery_block(result["error"]):
+                record_rate_limit(
+                    SOURCE_ID,
+                    reason=f"upwork discovery blocked: {result['error']}",
+                )
+
             continue
 
         signature = tuple(
@@ -1544,7 +1572,21 @@ async def run(*, now=None, **kwargs):
         job["Link"] = key
         deduped.append(job)
 
-    output = to_output_schema(deduped)
+    # The shared output helper suppresses blocked/failed detail records to
+    # avoid empty descriptions becoming terminal app decisions. Upwork has a
+    # usable card description in this case, so clear only the failure markers
+    # on an output copy and retain the internal diagnostics for this run.
+    output_jobs = []
+    for job in deduped:
+        if (
+            job.get("DescriptionSource") == "search_card"
+            and clean_text(job.get("Description"))
+        ):
+            job = dict(job)
+            job.pop("DetailBlocked", None)
+            job.pop("DetailError", None)
+        output_jobs.append(job)
+    output = to_output_schema(output_jobs)
     existing = _load_snapshot(str(OUTPUT_FILE))
     merged = _merge_snapshot(existing, output, platform=PLATFORM)
     atomic_write_json(str(OUTPUT_FILE), merged)
@@ -1705,6 +1747,7 @@ async def detail_worker(session, job, semaphore, abort=None):
         url,
         semaphore,
         pacing=UPWORK_DETAIL_PACING,
+        abort=abort,
     )
 
     if response is None:

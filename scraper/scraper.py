@@ -8,14 +8,13 @@ Every platform is attempted on every 60-second scheduler tick, so there is
 one unified cadence instead of a 60s/300s split. Politeness is enforced per
 origin rather than by a hardcoded interval:
 
-* the four direct marketplaces already carry their own request budgets,
-  pacing, and durable ``blocked_until`` pauses;
-* LinkedIn and Wuzzuf record a rate-limit/refusal signal when they see
-  429/403, and the launcher turns that into a durable cooldown on top of
-  their normal run (5 minutes, doubling per consecutive limit, capped at
-  40 minutes). A successful run clears it. The cooldown is persisted in the
-  launcher state file, so a restart cannot accidentally resume hammering a
-  site that just asked us to stop.
+* Mostaql, Kafiil, and Nafezly use the shared direct-scraper engine, with
+  bounded requests, pacing, and durable origin pauses;
+* Upwork has a separate bounded page/detail flow and reports blocked
+  discovery to the launcher;
+* LinkedIn, Wuzzuf, and Upwork discovery blocks use a persisted launcher
+  cooldown (5 minutes, doubling per consecutive hit, capped at 40 minutes).
+  A clean run clears it, and a restart preserves the active cooldown.
 """
 import asyncio
 import time
