@@ -56,9 +56,9 @@ def test_job_sources_env_selector_rejects_unknown_source(monkeypatch):
 
 def test_all_six_scraper_sources_are_active_by_default():
     assert {
-        "mostaql", "kafiil", "nafezly", "linkedin", "wuzzuf", "upwork"
+        "mostaql", "kafiil", "nafezly", "linkedin", "wuzzuf", "freelancer"
     } <= set(active_ids())
-    assert "freelancer" not in set(active_ids())
+    assert "upwork" not in set(active_ids())
 
 
 def test_channel_source_profile_remains_available_for_routing():

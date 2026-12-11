@@ -120,7 +120,7 @@
       "nafezly",
       "linkedin",
       "wuzzuf",
-      "upwork"
+      "freelancer"
     ],
     "telegram_recovery_retry_base_seconds": 5,
     "telegram_recovery_retry_cap_seconds": 300
@@ -178,7 +178,7 @@
       "id": "freelancer",
       "adapter": "app.adapters.sources.scraper_file:FreelancerFileJobSource",
       "poll_interval": 60,
-      "enabled": false,
+      "enabled": true,
       "display_name": "Freelancer",
       "aliases": [
         "freelancer"
@@ -230,7 +230,7 @@
       "id": "upwork",
       "adapter": "app.adapters.sources.scraper_file:UpworkFileJobSource",
       "poll_interval": 60,
-      "enabled": true,
+      "enabled": false,
       "display_name": "Upwork",
       "aliases": [
         "upwork"

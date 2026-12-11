@@ -8,11 +8,9 @@ Every platform is attempted on every 60-second scheduler tick, so there is
 one unified cadence instead of a 60s/300s split. Politeness is enforced per
 origin rather than by a hardcoded interval:
 
-* Mostaql, Kafiil, and Nafezly use the shared direct-scraper engine, with
-  bounded requests, pacing, and durable origin pauses;
-* Upwork has a separate bounded page/detail flow and reports blocked
-  discovery to the launcher;
-* LinkedIn, Wuzzuf, and Upwork discovery blocks use a persisted launcher
+* Mostaql, Kafiil, Nafezly, and Freelancer use the shared direct-scraper engine,
+  with bounded requests, pacing, and durable origin pauses;
+* LinkedIn and Wuzzuf discovery blocks use a persisted launcher
   cooldown (5 minutes, doubling per consecutive hit, capped at 40 minutes).
   A clean run clears it, and a restart preserves the active cooldown.
 """
@@ -23,20 +21,20 @@ from pathlib import Path
 try:
     from .common import clear_rate_limit, pop_rate_limit, scraper_data_file
     from .direct_common import atomic_write_json, load_json
+    from .freelancer_scraper import run as run_freelancer
     from .kafiil_scraper import run as run_kafiil
     from .linkedin_scraper import run as run_linkedin
     from .mostaql_scraper import run as run_mostaql
     from .nafezly_scraper import run as run_nafezly
-    from .upwork_scraper import run as run_upwork
     from .wuzzuf_scraper import run as run_wuzzuf
 except ImportError:  # direct execution from scraper/scraper.py
     from common import clear_rate_limit, pop_rate_limit, scraper_data_file
     from direct_common import atomic_write_json, load_json
+    from freelancer_scraper import run as run_freelancer
     from kafiil_scraper import run as run_kafiil
     from linkedin_scraper import run as run_linkedin
     from mostaql_scraper import run as run_mostaql
     from nafezly_scraper import run as run_nafezly
-    from upwork_scraper import run as run_upwork
     from wuzzuf_scraper import run as run_wuzzuf
 
 
@@ -57,7 +55,7 @@ PLATFORMS = (
     ("mostaql", run_mostaql, 0),
     ("kafiil", run_kafiil, 0),
     ("nafezly", run_nafezly, 0),
-    ("upwork", run_upwork, 0),
+    ("freelancer", run_freelancer, 0),
 )
 
 
