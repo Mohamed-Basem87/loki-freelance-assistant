@@ -369,6 +369,7 @@ _known_workers = {
     "nafezly",
     "linkedin",
     "wuzzuf",
+    "upwork",
     "neonize",
 }
 _unknown_workers = sorted(set(RUNTIME.enabled_workers) - _known_workers)

@@ -132,3 +132,8 @@ class FreelancerFileJobSource(FileJobSource):
 class NafezlyFileJobSource(FileJobSource):
     id = "nafezly"
     platform = "Nafezly"
+
+
+class UpworkFileJobSource(FileJobSource):
+    id = "upwork"
+    platform = "Upwork"

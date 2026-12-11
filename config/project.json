@@ -76,6 +76,13 @@
       ]
     },
     {
+      "id": "upwork",
+      "display_name": "Upwork",
+      "aliases": [
+        "upwork"
+      ]
+    },
+    {
       "id": "whatsapp_telegram_channels",
       "display_name": "Whatsapp/Telegram Channels",
       "aliases": [
@@ -110,10 +117,10 @@
       "user_notifications",
       "mostaql",
       "kafiil",
-      "freelancer",
       "nafezly",
       "linkedin",
-      "wuzzuf"
+      "wuzzuf",
+      "upwork"
     ],
     "telegram_recovery_retry_base_seconds": 5,
     "telegram_recovery_retry_cap_seconds": 300
@@ -171,7 +178,7 @@
       "id": "freelancer",
       "adapter": "app.adapters.sources.scraper_file:FreelancerFileJobSource",
       "poll_interval": 60,
-      "enabled": true,
+      "enabled": false,
       "display_name": "Freelancer",
       "aliases": [
         "freelancer"
@@ -217,6 +224,19 @@
       ],
       "settings": {
         "file_path": "database/scraper/wuzzuf_jobs.json"
+      }
+    },
+    {
+      "id": "upwork",
+      "adapter": "app.adapters.sources.scraper_file:UpworkFileJobSource",
+      "poll_interval": 60,
+      "enabled": true,
+      "display_name": "Upwork",
+      "aliases": [
+        "upwork"
+      ],
+      "settings": {
+        "file_path": "database/scraper/upwork_jobs.json"
       }
     }
   ]

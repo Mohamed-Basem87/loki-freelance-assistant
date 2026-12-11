@@ -24,20 +24,20 @@ from pathlib import Path
 try:
     from .common import clear_rate_limit, pop_rate_limit, scraper_data_file
     from .direct_common import atomic_write_json, load_json
-    from .freelancer_scraper import run as run_freelancer
     from .kafiil_scraper import run as run_kafiil
     from .linkedin_scraper import run as run_linkedin
     from .mostaql_scraper import run as run_mostaql
     from .nafezly_scraper import run as run_nafezly
+    from .upwork_scraper import run as run_upwork
     from .wuzzuf_scraper import run as run_wuzzuf
 except ImportError:  # direct execution from scraper/scraper.py
     from common import clear_rate_limit, pop_rate_limit, scraper_data_file
     from direct_common import atomic_write_json, load_json
-    from freelancer_scraper import run as run_freelancer
     from kafiil_scraper import run as run_kafiil
     from linkedin_scraper import run as run_linkedin
     from mostaql_scraper import run as run_mostaql
     from nafezly_scraper import run as run_nafezly
+    from upwork_scraper import run as run_upwork
     from wuzzuf_scraper import run as run_wuzzuf
 
 
@@ -57,8 +57,8 @@ PLATFORMS = (
     ("wuzzuf", run_wuzzuf, 0),
     ("mostaql", run_mostaql, 0),
     ("kafiil", run_kafiil, 0),
-    ("freelancer", run_freelancer, 0),
     ("nafezly", run_nafezly, 0),
+    ("upwork", run_upwork, 0),
 )
 
 

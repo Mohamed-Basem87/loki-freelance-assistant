@@ -218,7 +218,7 @@ def test_fresh_alive_worker_with_recent_beat_is_healthy(tmp_paths):
     tick_monotonic = 1_000_000.0
     _write_worker_snapshot(
         heartbeat_path,
-        {"telegram": "alive", "mostaql": "alive", "kafiil": "alive", "freelancer": "alive", "nafezly": "alive", "linkedin": "alive", "wuzzuf": "alive", "scraper_scheduler": "alive", "__heartbeat__": "alive"},
+        {"telegram": "alive", "mostaql": "alive", "kafiil": "alive", "nafezly": "alive", "linkedin": "alive", "wuzzuf": "alive", "upwork": "alive", "scraper_scheduler": "alive", "__heartbeat__": "alive"},
         tick_monotonic=tick_monotonic,
         last_beat=tick_monotonic - 2,
     )
@@ -236,7 +236,7 @@ def test_stale_alive_worker_fails_even_with_fresh_global_heartbeat(tmp_paths):
     tick_monotonic = 1_000_000.0
     _write_worker_snapshot(
         heartbeat_path,
-        {"telegram": "alive", "mostaql": "alive", "kafiil": "alive", "freelancer": "alive", "nafezly": "alive", "linkedin": "alive", "wuzzuf": "alive", "scraper_scheduler": "alive", "__heartbeat__": "alive"},
+        {"telegram": "alive", "mostaql": "alive", "kafiil": "alive", "nafezly": "alive", "linkedin": "alive", "wuzzuf": "alive", "upwork": "alive", "scraper_scheduler": "alive", "__heartbeat__": "alive"},
         tick_monotonic=tick_monotonic,
         last_beat=tick_monotonic - 200,
         per_worker_beats={
@@ -259,7 +259,7 @@ def test_staleness_is_measured_relative_to_snapshot_not_wall_clock(tmp_paths):
     tick_monotonic = 1_000_000.0
     _write_worker_snapshot(
         heartbeat_path,
-        {"telegram": "alive", "mostaql": "alive", "kafiil": "alive", "freelancer": "alive", "nafezly": "alive", "linkedin": "alive", "wuzzuf": "alive", "scraper_scheduler": "alive", "__heartbeat__": "alive"},
+        {"telegram": "alive", "mostaql": "alive", "kafiil": "alive", "nafezly": "alive", "linkedin": "alive", "wuzzuf": "alive", "upwork": "alive", "scraper_scheduler": "alive", "__heartbeat__": "alive"},
         tick_monotonic=tick_monotonic,
         last_beat=tick_monotonic - 30,
     )
@@ -283,7 +283,7 @@ def test_reconnecting_worker_is_exempt_from_staleness(tmp_paths):
     tick_monotonic = 1_000_000.0
     _write_worker_snapshot(
         heartbeat_path,
-        {"telegram": "reconnecting", "mostaql": "alive", "kafiil": "alive", "freelancer": "alive", "nafezly": "alive", "linkedin": "alive", "wuzzuf": "alive", "scraper_scheduler": "alive", "__heartbeat__": "alive"},
+        {"telegram": "reconnecting", "mostaql": "alive", "kafiil": "alive", "nafezly": "alive", "linkedin": "alive", "wuzzuf": "alive", "upwork": "alive", "scraper_scheduler": "alive", "__heartbeat__": "alive"},
         tick_monotonic=tick_monotonic,
         last_beat=tick_monotonic - 1,
         per_worker_beats={"telegram": tick_monotonic - 200},
@@ -303,7 +303,7 @@ def test_shutting_down_worker_does_not_create_false_alarm(tmp_paths):
     _, _, heartbeat_path = tmp_paths
     _write_worker_snapshot(
         heartbeat_path,
-        {"telegram": "shutdown", "mostaql": "alive", "kafiil": "alive", "freelancer": "alive", "nafezly": "alive", "linkedin": "alive", "wuzzuf": "alive", "scraper_scheduler": "alive", "__heartbeat__": "alive"},
+        {"telegram": "shutdown", "mostaql": "alive", "kafiil": "alive", "nafezly": "alive", "linkedin": "alive", "wuzzuf": "alive", "upwork": "alive", "scraper_scheduler": "alive", "__heartbeat__": "alive"},
     )
     state, _ = healthcheck.check_worker_runtime_health(heartbeat_path, max_age_seconds=90)
     assert state == healthcheck.HEALTHY
@@ -334,7 +334,7 @@ def test_staleness_check_is_skipped_for_legacy_payloads(tmp_paths):
     _, _, heartbeat_path = tmp_paths
     _write_worker_snapshot(
         heartbeat_path,
-        {"telegram": "alive", "mostaql": "alive", "kafiil": "alive", "freelancer": "alive", "nafezly": "alive", "linkedin": "alive", "wuzzuf": "alive", "scraper_scheduler": "alive", "__heartbeat__": "alive"},
+        {"telegram": "alive", "mostaql": "alive", "kafiil": "alive", "nafezly": "alive", "linkedin": "alive", "wuzzuf": "alive", "upwork": "alive", "scraper_scheduler": "alive", "__heartbeat__": "alive"},
     )  # no tick_monotonic key
     state, _ = healthcheck.check_worker_runtime_health(
         heartbeat_path, max_age_seconds=90, worker_stale_after_seconds=45
@@ -373,7 +373,7 @@ def test_telegram_reconnecting_is_healthy(tmp_paths):
     _, _, heartbeat_path = tmp_paths
     _write_worker_snapshot(
         heartbeat_path,
-        {"telegram": "reconnecting", "mostaql": "alive", "kafiil": "alive", "freelancer": "alive", "nafezly": "alive", "linkedin": "alive", "wuzzuf": "alive", "scraper_scheduler": "alive", "__heartbeat__": "alive"},
+        {"telegram": "reconnecting", "mostaql": "alive", "kafiil": "alive", "nafezly": "alive", "linkedin": "alive", "wuzzuf": "alive", "upwork": "alive", "scraper_scheduler": "alive", "__heartbeat__": "alive"},
     )
     state, _ = healthcheck.check_worker_runtime_health(heartbeat_path, max_age_seconds=90)
     # Reconnecting should be DEGRADED, not HEALTHY
@@ -384,7 +384,7 @@ def test_telegram_alive_plus_heartbeat_is_healthy(tmp_paths):
     _, _, heartbeat_path = tmp_paths
     _write_worker_snapshot(
         heartbeat_path,
-        {"telegram": "alive", "mostaql": "alive", "kafiil": "alive", "freelancer": "alive", "nafezly": "alive", "linkedin": "alive", "wuzzuf": "alive", "scraper_scheduler": "alive", "__heartbeat__": "alive"},
+        {"telegram": "alive", "mostaql": "alive", "kafiil": "alive", "nafezly": "alive", "linkedin": "alive", "wuzzuf": "alive", "upwork": "alive", "scraper_scheduler": "alive", "__heartbeat__": "alive"},
     )
     state, _ = healthcheck.check_worker_runtime_health(heartbeat_path, max_age_seconds=90)
     assert state == healthcheck.HEALTHY
@@ -430,8 +430,8 @@ def test_expected_critical_workers_matches_the_standard_deployment_default():
     needs the scraper_scheduler worker that keeps its snapshot fresh (see
     _SCRAPER_ADAPTER_MODULE_PREFIX)."""
     assert healthcheck.expected_critical_workers() == {
-        "telegram", "mostaql", "kafiil", "freelancer", "nafezly",
-        "linkedin", "wuzzuf", "scraper_scheduler", "__heartbeat__",
+        "telegram", "mostaql", "kafiil", "nafezly",
+        "linkedin", "wuzzuf", "upwork", "scraper_scheduler", "__heartbeat__",
     }
 
 

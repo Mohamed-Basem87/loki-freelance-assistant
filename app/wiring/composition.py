@@ -38,6 +38,7 @@ from app.adapters.sources.scraper_file import (
     MostaqlFileJobSource,
     NafezlyFileJobSource,
     ScraperFileClient,
+    UpworkFileJobSource,
     WuzzufFileJobSource,
 )
 from app.infra.config import (
@@ -239,6 +240,7 @@ def compose():
             KafiilFileJobSource,
             FreelancerFileJobSource,
             NafezlyFileJobSource,
+            UpworkFileJobSource,
         ):
             register_source_factory(
                 _cfg.id, partial(_scraper_file_factory, _adapter)

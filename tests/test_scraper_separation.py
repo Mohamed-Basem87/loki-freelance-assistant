@@ -91,18 +91,20 @@ def test_file_source_config_reads_platform_specific_snapshots():
 
     settings = {source.id: source.settings for source in JOB_SOURCES}
     intervals = {source.id: source.poll_interval for source in JOB_SOURCES}
+    enabled = {cfg.id: cfg.enabled for cfg in JOB_SOURCES}
     assert settings["linkedin"]["file_path"] == "database/scraper/linkedin_jobs.json"
     assert settings["wuzzuf"]["file_path"] == "database/scraper/wuzzuf_jobs.json"
     assert settings["mostaql"]["file_path"] == "database/scraper/mostaql_jobs.json"
     assert settings["kafiil"]["file_path"] == "database/scraper/kafiil_jobs.json"
     assert settings["freelancer"]["file_path"] == "database/scraper/freelancer_jobs.json"
     assert settings["nafezly"]["file_path"] == "database/scraper/nafezly_jobs.json"
-    for source_id in ("mostaql", "kafiil", "freelancer", "nafezly"):
+    assert settings["upwork"]["file_path"] == "database/scraper/upwork_jobs.json"
+    for source_id in ("mostaql", "kafiil", "nafezly", "upwork"):
         assert intervals[source_id] == 60
-        assert {cfg.id: cfg.enabled for cfg in JOB_SOURCES}[source_id] is True
+        assert enabled[source_id] is True
     assert intervals["linkedin"] == 300
     assert intervals["wuzzuf"] == 300
-    assert {cfg.id: cfg.enabled for cfg in JOB_SOURCES}["mostaql"] is True
+    assert enabled["freelancer"] is False
 
 
 def test_freelancer_source_is_its_own_job_source():
@@ -296,7 +298,7 @@ def test_launcher_default_platforms_all_run_every_tick(monkeypatch):
     assert [interval for _name, _runner, interval in launcher.PLATFORMS] == [0] * 6
     due = launcher._due_platforms({}, 1000.0)
     assert [name for name, _runner in due] == [
-        "linkedin", "wuzzuf", "mostaql", "kafiil", "freelancer", "nafezly"
+        "linkedin", "wuzzuf", "mostaql", "kafiil", "nafezly", "upwork"
     ]
 
 
