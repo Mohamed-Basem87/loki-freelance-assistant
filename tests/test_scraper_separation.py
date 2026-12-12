@@ -105,7 +105,7 @@ def test_file_source_config_reads_platform_specific_snapshots():
     assert intervals["linkedin"] == 300
     assert intervals["wuzzuf"] == 300
     assert intervals["upwork"] == 60
-    assert enabled["upwork"] is False
+    assert enabled["upwork"] is True
 
 
 def test_freelancer_source_is_its_own_job_source():
@@ -293,13 +293,15 @@ def test_launcher_keeps_legacy_cadence_but_runs_direct_platforms_every_tick(
     assert invoked == ["mostaql", "linkedin", "wuzzuf"]
 
 
-def test_launcher_default_platforms_all_run_every_tick(monkeypatch):
+def test_launcher_default_platforms_use_guard_bounded_cadence(monkeypatch):
     import scraper.scraper as launcher
 
-    assert [interval for _name, _runner, interval in launcher.PLATFORMS] == [0] * 6
+    assert [interval for _name, _runner, interval in launcher.PLATFORMS] == [
+        0, 0, 0, 0, 0, 300, 180
+    ]
     due = launcher._due_platforms({}, 1000.0)
     assert [name for name, _runner in due] == [
-        "linkedin", "wuzzuf", "mostaql", "kafiil", "nafezly", "freelancer"
+        "linkedin", "wuzzuf", "mostaql", "kafiil", "nafezly", "freelancer", "upwork"
     ]
 
 

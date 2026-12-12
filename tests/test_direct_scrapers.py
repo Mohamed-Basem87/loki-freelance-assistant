@@ -267,7 +267,8 @@ def test_freelancer_api_parsing_uses_inline_description():
     assert cards[0]["description"] == "Full description"
     assert parse_detail(cards[0], None)["description"] == "Full description"
 
-    assert "offset=50" in build_listing_url(2)
+    assert "offset=1" in build_listing_url(2)
+    assert "limit=1" in build_listing_url(1)
     assert "full_description=true" in build_listing_url(1)
 
 

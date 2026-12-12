@@ -291,7 +291,7 @@ job database.
 
 # 4. Source Ingestion
 
-Loki currently supports three ingestion paths: Telegram, six independent
+Loki currently supports three ingestion paths: Telegram, seven independent
 marketplace scrapers, and WhatsApp via Neonize.
 
 ``` text
@@ -339,15 +339,17 @@ classification and notification logic.
 
 -   **Telegram:** event-driven live ingestion plus durable startup
     recovery.
--   **Marketplace scrapers (Mostaql, Kafiil, Nafezly, Upwork, LinkedIn,
-    Wuzzuf):** each active platform has its own scraper module, settings,
-    snapshot, and `JobSource` adapter. Freelancer remains configured but
-    disabled. Mostaql/Kafiil/Nafezly share the direct-scraper engine; Upwork
-    has a separate bounded search/detail flow; LinkedIn and Wuzzuf retain
-    their legacy extractors. One platform's failure does not stop another.
+-   **Marketplace scrapers (Mostaql, Kafiil, Nafezly, Freelancer, Upwork,
+    LinkedIn, Wuzzuf):** each active platform has its own scraper module,
+    settings, snapshot, and `JobSource` adapter. Mostaql/Kafiil/Nafezly and
+    Freelancer share the direct-scraper engine; Upwork has a separate bounded
+    search/detail flow; LinkedIn and Wuzzuf retain their legacy extractors.
+    One platform's failure does not stop another.
     The in-container scrapers produce curated JSON snapshots. File-backed
-    adapters poll at their configured intervals; the scraper launcher runs
-    every 60 seconds in the current configuration. LinkedIn/Wuzzuf 429/403
+    adapters poll at their configured intervals; the launcher ticks every 60
+    seconds. Freelancer (300s) and Upwork (180s) are cadence-gated and fetch
+    one discovery card per poll, keeping their volume inside the shared
+    notification-guard budget (~400 guard calls/day). LinkedIn/Wuzzuf 429/403
     responses and blocked Upwork discovery trigger a persisted launcher
     cooldown (5 minutes, doubling per consecutive hit, capped at 40 minutes)
     instead of a hardcoded 300-second gate.
@@ -386,13 +388,11 @@ The enabled scraper sources use these independent snapshot paths:
 database/scraper/mostaql_jobs.json
 database/scraper/kafiil_jobs.json
 database/scraper/nafezly_jobs.json
+database/scraper/freelancer_jobs.json
 database/scraper/upwork_jobs.json
 database/scraper/linkedin_jobs.json
 database/scraper/wuzzuf_jobs.json
 ```
-
-Freelancer remains configured but disabled; it has no active scraper or
-file-source worker.
 
 Each has its own runtime state file
 (`database/scraper/<platform>_seen_jobs_state.json`) and the launcher
@@ -564,31 +564,35 @@ on which history batches the SDK emits; this is not a completeness guarantee.
 
 # 6. Marketplace Scraping Architecture
 
-Mostaql, Kafiil, Nafezly, Upwork, LinkedIn, and Wuzzuf are the six enabled
-marketplace sources. Freelancer remains in configuration but is disabled.
-Mostaql, Kafiil, and Nafezly share the bounded discovery and recovery
-pipeline; Upwork uses a separate bounded search/detail flow, while LinkedIn
-and Wuzzuf retain their platform-specific extraction modules. All six
-snapshots are read by their matching file-backed `JobSource` and
-enter the same `process_job()` pipeline as channel messages. No external job
-aggregator is part of this ingestion architecture.
+Mostaql, Kafiil, Nafezly, Freelancer, Upwork, LinkedIn, and Wuzzuf are the
+seven enabled marketplace sources. Mostaql, Kafiil, Nafezly, and Freelancer
+share the bounded discovery and recovery pipeline; Upwork uses a separate
+bounded search/detail flow, while LinkedIn and Wuzzuf retain their
+platform-specific extraction modules. All seven snapshots are read by their
+matching file-backed `JobSource` and enter the same `process_job()` pipeline
+as channel messages. No external job aggregator is part of this ingestion
+architecture.
 
 ------------------------------------------------------------------------
 
 # 7. Marketplace Scraper Pipeline
 
-All six enabled marketplaces are independent scraper sources. Mostaql,
-Kafiil, and Nafezly share the common direct-source pipeline; Upwork has a
-separate bounded implementation, and LinkedIn and Wuzzuf use dedicated
-extraction modules. Freelancer is disabled. The launcher attempts every
-active scraper on its unified 60-second tick. Politeness is per origin:
+All seven enabled marketplaces are independent scraper sources. Mostaql,
+Kafiil, Nafezly, and Freelancer share the common direct-source pipeline;
+Upwork has a separate bounded implementation, and LinkedIn and Wuzzuf use
+dedicated extraction modules. The launcher ticks every 60 seconds and runs
+each platform whose interval has elapsed: Mostaql, Kafiil, Nafezly, LinkedIn,
+and Wuzzuf run every tick, while Freelancer (300s) and Upwork (180s) are
+cadence-gated because their snapshots feed the expensive LLM and
+notification-guard stages, whose shared budget is about 400 guard calls/day.
+Politeness is per origin:
 when LinkedIn or Wuzzuf returns `429`/`403`, or Upwork discovery is blocked,
 the launcher
 persists a cooldown for that platform (5 minutes, doubling per consecutive
 hit, capped at 40 minutes) and skips it until the cooldown expires. A clean
 run clears the cooldown, so a throttled origin recovers automatically
 without ever being hammered every minute. The small `scraper/scraper.py`
-launcher schedules all six in one subprocess cycle; one platform failing is
+launcher schedules all seven in one subprocess cycle; one platform failing is
 reported but does not stop the others. There is no host-side cron:
 `app.wiring.scraper_scheduler` runs the launcher inside the image.
 
@@ -598,17 +602,17 @@ scraper_scheduler worker (60s)
       v
 Launch scraper subprocess (scraper/scraper.py)
       |
-      +------+--------+----------+---------+-----------+-----------+
-      v      v        v          v         v           v
-  Mostaql  Kafiil  Nafezly  Upwork       LinkedIn     Wuzzuf
-   direct   direct   direct  separate     (cooldown)  (cooldown)
-      |      |        |       |             |           |
-      v      v        v          v         v           v
-  mostaql kafiil nafezly upwork   linkedin    wuzzuf
-  _jobs   _jobs   _jobs   _jobs    _jobs       _jobs
-   .json   .json   .json   .json    .json       .json
-      |      |       |       |         |           |
-      +------+--------+----------+---------+-----------+
+      +------+--------+----------+---------+-----------+---------+-----------+
+      v      v        v          v         v           v         v
+  Mostaql  Kafiil  Nafezly  Freelancer  Upwork     LinkedIn   Wuzzuf
+   direct   direct   direct   direct     separate   (cooldown) (cooldown)
+      |      |        |          |         |           |         |
+      v      v        v          v         v           v         v
+  mostaql kafiil nafezly  freelancer  upwork    linkedin    wuzzuf
+  _jobs   _jobs   _jobs      _jobs     _jobs      _jobs       _jobs
+   .json   .json   .json      .json     .json      .json       .json
+      |      |       |          |         |           |         |
+      +------+--------+----------+---------+-----------+---------+
                              |
                     One file JobSource per platform
                              |
@@ -616,12 +620,12 @@ Launch scraper subprocess (scraper/scraper.py)
                     Shared Job Pipeline
 ```
 
-Mostaql, Kafiil, and Nafezly own their URLs and parsers while sharing the
-bounded discovery engine, durable pending queue, request budgets, retries,
-`Retry-After` handling, and atomic writes in `scraper/direct_common.py`.
-Upwork owns its separate bounded page/detail flow and per-URL detail cache.
-LinkedIn and Wuzzuf remain independent legacy modules. Freelancer's scraper
-and source adapter remain available but are disabled in the current config.
+Mostaql, Kafiil, Nafezly, and Freelancer own their URLs and parsers while
+sharing the bounded discovery engine, durable pending queue, request budgets,
+retries, `Retry-After` handling, and atomic writes in
+`scraper/direct_common.py`. Upwork owns its separate bounded page/detail flow
+and per-URL detail cache. LinkedIn and Wuzzuf remain independent legacy
+modules.
 
 ## 7.1 Per-platform sources and request bounds
 
@@ -630,15 +634,18 @@ and source adapter remain available but are disabled in the current config.
 | Mostaql | `mostaql.com/projects?page=N`, 25 cards/page | HTML detail, description from `.carda__content` | numeric project id | 25 requests, 10 details, 2 listing pages, 1 catch-up page after a >15-min gap |
 | Kafiil | `kafiil.com/projects?page=N`, 10 cards/page | HTML detail, `تفاصيل المشروع` block | numeric project id | 25 requests, 10 details, 2 listing pages, 1 catch-up page after a >15-min gap |
 | Nafezly | `nafezly.com/projects?page=N`, 20 cards/page | tolerant JSON-LD `JobPosting` | numeric project id | 25 requests, 10 details, 2 listing pages, 1 catch-up page after a >15-min gap |
-| Upwork | guest search at `/nx/search/jobs/` | detail JSON-LD/DOM, falls back to card description | URL job id | up to 3 listing pages and 15 detail targets per run; bounded retries/profile fallbacks; separate detail cooldown |
+| Upwork | guest search at `/nx/search/jobs/`, 1 card/page, recency sort | detail JSON-LD/DOM, falls back to card description | URL job id | 1 listing page and 1 discovery card per run; up to 15 detail targets; 180s launcher interval (~480 cards/day); separate detail cooldown |
 | LinkedIn | existing scraper | existing detail extraction | existing URL | 60s attempt; persisted cooldown on 429/403 |
 | Wuzzuf | existing scraper | existing detail extraction | existing URL | 60s attempt; persisted cooldown on 429/403 |
-| Freelancer | disabled in current config | not run | API numeric id | no requests while disabled |
+| Freelancer | Freelancer API `projects/active`, 1 card/page, `sort=time_updated` | inline description from the listing (no detail request) | API numeric id | 1 listing request, 1 card, no forward or catch-up pages; 300s launcher interval (~288 cards/day) |
 
-All six enabled platforms are attempted on the unified 60-second scheduler tick. A
-shared-engine direct cycle always fetches listing page 1, may fetch one more newer page
+The launcher ticks every 60 seconds and runs each platform whose interval has
+elapsed. For Mostaql/Kafiil/Nafezly, a shared-engine direct cycle always
+fetches listing page 1, may fetch one more newer page
 when page 1 contains new cards, and normally fetches at most one older
-catch-up page (no more often than every 10 minutes). Catch-up opens **only
+catch-up page (no more often than every 10 minutes). Freelancer runs the same
+engine with a one-card page and zero forward/catch-up pages, so each 300s
+cycle yields at most one listing card. Catch-up opens **only
 when the previous successful cycle is more than 15 minutes old**; once open
 it stays open across subsequent successful cycles (each of which refreshes
 `last_success_at`) and walks one page per catch-up interval (at most every
@@ -653,11 +660,11 @@ non-positive value disables the cutoff); unknown/unparseable dates are
 always kept. For these shared-engine sources, the request budget is a hard
 per-cycle cap across listing and detail requests, including profile
 fallbacks; when exhausted, remaining work stays pending for the next cycle.
-Upwork searches at most three recency-sorted pages per run and enriches at
-most 15 jobs. Its detail cache and ten-minute detail cooldown are independent
-of the shared-engine cursor/pending state. LinkedIn, Wuzzuf, and blocked
-Upwork discovery skip while a launcher cooldown is active and resume when it
-expires. Freelancer has no active scrape cycle.
+Upwork searches one recency-sorted page (one card) per run and enriches at
+most 15 snapshot jobs. Its detail cache and ten-minute detail cooldown are
+independent of the shared-engine cursor/pending state. LinkedIn, Wuzzuf, and
+blocked Upwork discovery skip while a launcher cooldown is active and resume
+when it expires.
 
 Conservative request estimates per platform:
 
@@ -665,9 +672,13 @@ Conservative request estimates per platform:
     requests plus up to 10 paced detail requests per cycle; at 1,440
     cycles/day that is roughly 1,500-17,000 requests/day depending on
     novelty, with a hard ceiling of 36,000/day (25 x 1,440).
--   Upwork: at most three listing pages and 15 detail targets per run. Each
+-   Upwork: one listing page and up to 15 detail targets per run. One new
+    card per 180s cycle is about 480 cards/day; detail fetches are cached
+    per URL and pause on a block streak, so the real rate is lower. Each
     request has bounded retries/profile fallbacks, but Upwork does not use
     the shared engine's hard per-cycle request counter.
+-   Freelancer: one listing request per 300s cycle (~288/day) with inline
+    descriptions, so no detail requests are issued.
 -   LinkedIn/Wuzzuf: attempted every 60 seconds, but a 429/403 or
     `Retry-After` puts the origin into a persisted cooldown (5 minutes
     doubling to a 40-minute cap), so sustained push-back reduces the real
@@ -731,9 +742,9 @@ paths so writers and readers stay aligned.
 
 ## 7.3 Politeness, rate limits, and robots
 
--   Mostaql/Kafiil/Nafezly use their public listing/detail paths. Freelancer's
-    documented public API remains available in its scraper but is disabled
-    in the current config. Mostaql `/search*` and `/ajax/` are not requested;
+-   Mostaql/Kafiil/Nafezly use their public listing/detail paths. Freelancer
+    uses its documented public API (`/api/projects/0.1/projects/active/`).
+    Mostaql `/search*` and `/ajax/` are not requested;
     Freelancer's disallowed `/jobs/?*` and `/projects/browse.php*` paths
     are not requested; Kafiil authentication/non-content paths are not
     requested; Nafezly's robots policy allows the used paths. Upwork is a
@@ -791,7 +802,8 @@ The scraper is intentionally curated around detail extraction rather
 than treating a listing card as a complete job. Mostaql, Kafiil, and
 Nafezly fetch each project's detail page; Upwork falls back to its card
 description when guest detail extraction is blocked or unavailable. Freelancer
-is disabled. LinkedIn guest search is restricted to the newest
+reads its description inline from the listing API, so it issues no detail
+requests. LinkedIn guest search is restricted to the newest
 postings (newest-first, last 24h) and only head-slices detail fetches; a
 Wuzzuf description can legitimately reach the scraper's 200K-char cap.
 
@@ -1763,8 +1775,11 @@ classification / guard can select it
    is incremental catch-up, not a full-history guarantee. Discovery keeps
    only listings newer than the 2-day freshness cutoff. Durable project
    identity and the pending queue are the real completeness protection.
--  Upwork scans at most three recency-sorted pages and enriches up to 15
-   details per run; it has no historical catch-up cursor.
+-  Upwork scans one recency-sorted page (one card per 180s cycle) and
+   enriches up to 15 snapshot details per run; it has no historical
+   catch-up cursor.
+-  Freelancer reads one inline-description card per 300s cycle and keeps no
+   historical catch-up cursor (`MAX_CATCHUP_PAGES=0`).
 -  Telegram recovery caps at 2,000 messages per pass; a CAPPED pass
    is not proof of catch-up.
 -  Neonize processes history batches delivered by `HistorySyncEv`, but it
@@ -1813,7 +1828,7 @@ Node.js service** for user-facing delivery.
 
 -   **Runtime:** one structured-concurrency process (`TaskGroup`),
     independent source workers, retry sweeps, heartbeat, healthcheck.
--   **Sources:** Telegram and WhatsApp channels, plus six independent
+-   **Sources:** Telegram and WhatsApp channels, plus seven independent
     marketplace scrapers with one snapshot each and per-origin cooldowns.
 -   **Classification:** 7 deterministic categories plus `full_stack`
     arbitration-only, with bounded LLM arbitration.

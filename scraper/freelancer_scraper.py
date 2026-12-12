@@ -38,9 +38,14 @@ API_URL = f"{BASE_URL}/api/projects/0.1/projects/active/"
 OUTPUT_FILE = scraper_data_file("freelancer_jobs.json")
 STATE_FILE = scraper_data_file("freelancer_seen_jobs_state.json")
 
-PER_PAGE = 50
-MAX_FORWARD_PAGES = 2
-MAX_CATCHUP_PAGES = 1
+# Discovery is deliberately capacity-limited: one listing card per poll keeps
+# Freelancer's guard-call cost bounded, and the launcher's 300s interval turns
+# that into ~288 discovered jobs/day (was ~892 at 50 cards/60s). The forward
+# scan must stay at one page: because the offset steps by PER_PAGE, forward
+# pages would multiply the per-poll card budget and undo the throttle.
+PER_PAGE = 1
+MAX_FORWARD_PAGES = 1
+MAX_CATCHUP_PAGES = 0
 CATCHUP_INTERVAL_SECONDS = 600.0
 # Descriptions are inline, so a detail "fetch" costs no HTTP request.
 MAX_DETAILS_PER_CYCLE = 100

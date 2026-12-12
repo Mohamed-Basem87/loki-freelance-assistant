@@ -98,8 +98,11 @@ UPWORK_IMPERSONATIONS = (
 )
 UPWORK_IMPERSONATION = UPWORK_IMPERSONATIONS[0]
 
-UPWORK_PER_PAGE = 50
-MAX_UPWORK_PAGES = 3
+# One card per poll, one page. Combined with the launcher's 180s interval this
+# is ~480 discovered jobs/day; the search is recency-sorted, so the single card
+# is the newest posting and volume is paced by the poll cadence, not by paging.
+UPWORK_PER_PAGE = 1
+MAX_UPWORK_PAGES = 1
 UPWORK_JOB_TYPE = None
 UPWORK_SORT_BY = "recency"
 UPWORK_DETAIL_MAX_PER_RUN = 15

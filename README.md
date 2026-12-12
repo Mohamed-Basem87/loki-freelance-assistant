@@ -1,7 +1,7 @@
 # Loki Freelance Assistant
 
 > A production-oriented freelance-job **ingestion, classification, and
-> notification-guard** node. It ingests from six independent marketplace
+> notification-guard** node. It ingests from seven independent marketplace
 > scrapers and Telegram/WhatsApp channels, classifies jobs into reusable category
 > profiles, arbitrates ambiguous cases with Gemini/Groq, applies the
 > Notification Guard where required, persists the result to Postgres, and
@@ -175,14 +175,15 @@ pipeline:
 
 -   **Telegram channels** — Telethon, live events plus durable startup
     recovery, bounded at **2,000 messages** per recovery pass.
--   **Marketplace scrapers** — six independent scrapers launched by
+-   **Marketplace scrapers** — seven independent scrapers launched by
     `scraper/scraper.py`. Each writes its own snapshot under
     `database/scraper/`; the matching file adapter reads only that
-    platform's snapshot. They run **inside the container** on the unified
-    60-second launcher tick. A `429`/`403` (or
-    `Retry-After`) puts that platform into a persisted per-origin cooldown
-    (5 minutes, doubling per consecutive hit up to 40 minutes), so a site
-    pushing back is throttled automatically instead of hammered.
+    platform's snapshot. They run **inside the container** on a 60-second
+    launcher tick, with Freelancer (300s) and Upwork (180s) gated so their
+    volume stays inside the shared notification-guard budget. A `429`/`403`
+    (or `Retry-After`) puts that platform into a persisted per-origin
+    cooldown (5 minutes, doubling per consecutive hit up to 40 minutes), so
+    a site pushing back is throttled automatically instead of hammered.
 -   **WhatsApp** — Neonize live message events from selected groups and
     Channels, plus `HistorySyncEv` batches from the linked device. Batches
     are ordered, durably staged in the session volume, and replayed through
@@ -474,7 +475,7 @@ The suite covers major areas including:
 -   Postgres persistence, migrations, and normalization
 -   job identity/deduplication and cross-source identity
 -   Telegram lifecycle, recovery, and reconnection
--   six marketplace scraper file sources and scheduler
+-   seven marketplace scraper file sources and scheduler
 -   Redis publish/replay and notification DTO shape
 -   URL shortening
 -   JSON state recovery

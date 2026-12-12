@@ -4,12 +4,15 @@ Each platform owns its own module, snapshot, and durable state. This
 launcher only schedules them; a failure on one platform is reported without
 stopping the others.
 
-Every platform is attempted on every 60-second scheduler tick, so there is
-one unified cadence instead of a 60s/300s split. Politeness is enforced per
-origin rather than by a hardcoded interval:
+Launcher ticks every 60 seconds. Most direct scrapers are attempted on every
+tick; Freelancer (300s) and Upwork (180s) are cadence-gated because their
+snapshots feed the expensive LLM/notification-guard stages, whose shared
+budget is ~400 guard calls/day. Politeness is still enforced per origin:
 
 * Mostaql, Kafiil, Nafezly, and Freelancer use the shared direct-scraper engine,
   with bounded requests, pacing, and durable origin pauses;
+* Upwork runs its own guest-search/detail pipeline with per-run budgets and a
+  detail-fetch block cooldown;
 * LinkedIn and Wuzzuf discovery blocks use a persisted launcher
   cooldown (5 minutes, doubling per consecutive hit, capped at 40 minutes).
   A clean run clears it, and a restart preserves the active cooldown.
@@ -26,6 +29,7 @@ try:
     from .linkedin_scraper import run as run_linkedin
     from .mostaql_scraper import run as run_mostaql
     from .nafezly_scraper import run as run_nafezly
+    from .upwork_scraper import run as run_upwork
     from .wuzzuf_scraper import run as run_wuzzuf
 except ImportError:  # direct execution from scraper/scraper.py
     from common import clear_rate_limit, pop_rate_limit, scraper_data_file
@@ -35,6 +39,7 @@ except ImportError:  # direct execution from scraper/scraper.py
     from linkedin_scraper import run as run_linkedin
     from mostaql_scraper import run as run_mostaql
     from nafezly_scraper import run as run_nafezly
+    from upwork_scraper import run as run_upwork
     from wuzzuf_scraper import run as run_wuzzuf
 
 
@@ -47,15 +52,23 @@ RATE_LIMIT_COOLDOWN_CAP_SECONDS = 2400.0
 LAUNCHER_STATE_FILE = scraper_data_file("scraper_launcher_state.json")
 
 # name, runner, optional minimum seconds between attempts (0 = every tick).
-# Direct marketplaces and the legacy pair all run every tick; the interval
-# slot remains supported for tests/overrides but is not used as a cadence.
+# The scheduler ticks every 60s, so intervals must be multiples of 60s.
+#
+# Freelancer and Upwork are cadence-throttled instead of running every tick:
+# both feed expensive downstream stages (LLM arbitration + notification
+# guard), and the guard budget is ~400 calls/day for the whole deployment.
+# Their scrapers are also capacity-limited to one discovery card per poll, so
+# the interval is the real volume knob:
+#   * Freelancer 300s x 1 card  -> ~288 raw jobs/day (~78 guard calls)
+#   * Upwork     180s x 1 card  -> ~480 raw jobs/day (~159 guard calls)
 PLATFORMS = (
     ("linkedin", run_linkedin, 0),
     ("wuzzuf", run_wuzzuf, 0),
     ("mostaql", run_mostaql, 0),
     ("kafiil", run_kafiil, 0),
     ("nafezly", run_nafezly, 0),
-    ("freelancer", run_freelancer, 0),
+    ("freelancer", run_freelancer, 300),
+    ("upwork", run_upwork, 180),
 )
 
 
