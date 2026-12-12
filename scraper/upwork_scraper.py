@@ -78,6 +78,7 @@ PLATFORM = "Upwork"
 SOURCE_ID = "upwork"
 OUTPUT_FILE = scraper_data_file("upwork_jobs.json")
 STATE_FILE = scraper_data_file("upwork_seen_jobs_state.json")
+EMITTED_URLS_FILE = scraper_data_file("upwork_emitted_urls_state.json")
 
 # COMPLIANCE: Upwork's robots.txt disallows /nx/ and /jobs/, and its
 # guest pages are Cloudflare-protected. This path is best-effort only;
@@ -106,7 +107,11 @@ UPWORK_IMPERSONATION = UPWORK_IMPERSONATIONS[0]
 # emitted job fresher.
 UPWORK_CANDIDATE_POOL = 10
 UPWORK_PER_PAGE = UPWORK_CANDIDATE_POOL
+# One page is the request ceiling. The pool itself is enough to rotate among
+# recent jobs; widening this multiplies upstream calls without increasing the
+# one-job-per-cycle notification ceiling.
 MAX_UPWORK_PAGES = 1
+UPWORK_ROTATION_MAX_PAGES = 3
 UPWORK_EMIT_PER_CYCLE = 1
 # Hard age ceiling for the emitted job. Anything older is dropped at discovery:
 # it never reaches the snapshot, so it can never be notified or retried later.
@@ -137,6 +142,7 @@ UPWORK_CACHE_FIELDS = (
     "DetailFetcher",
 )
 UPWORK_CACHE_MAX_ENTRIES = 2000
+UPWORK_SEEN_MAX_URLS = 20000
 UPWORK_CACHE_MAX_AGE_SECONDS = 30 * 24 * 60 * 60
 UPWORK_BLOCK_STREAK_LIMIT = 4
 UPWORK_BLOCK_COOLDOWN_SECONDS = 10 * 60
@@ -1034,7 +1040,7 @@ async def fetch_upwork_search_page(
     }
 
 
-async def scrape_upwork():
+async def scrape_upwork(*, exclude_urls=(), now=None):
 
     print("\n" + "=" * 70)
     print("UPWORK SEARCH")
@@ -1087,6 +1093,39 @@ async def scrape_upwork():
             )
 
         total = first["total"]
+
+        # If the top page is entirely made of previously emitted, still-fresh
+        # jobs, probe a small number of following pages so the selector can
+        # rotate to unseen work. This path is conditional, keeping the normal
+        # poll at one search request.
+        if not first["error"] and exclude_urls:
+            first_fresh, first_stats = select_fresh_upwork_jobs(
+                first["jobs"], now=now, exclude_urls=exclude_urls, limit=1
+            )
+            if (
+                not first_fresh
+                and len(first["jobs"]) >= UPWORK_PER_PAGE
+                and (
+                    first_stats["known_skipped"]
+                    or first_stats["stale_dropped"]
+                    or first_stats["unknown_posted"]
+                )
+            ):
+                for page in range(2, UPWORK_ROTATION_MAX_PAGES + 1):
+                    result = await fetch_upwork_search_page(
+                        session,
+                        semaphore,
+                        page=page,
+                        keyword=KEYWORD,
+                        per_page=UPWORK_PER_PAGE,
+                        job_type=UPWORK_JOB_TYPE,
+                    )
+                    page_results.append(result)
+                    page_fresh, _page_stats = select_fresh_upwork_jobs(
+                        result["jobs"], now=now, exclude_urls=exclude_urls, limit=1
+                    )
+                    if page_fresh or result["error"] or not result["jobs"]:
+                        break
 
         if total:
 
@@ -1617,6 +1656,7 @@ def select_fresh_upwork_jobs(
     stats = {
         "candidates": len(jobs or ()),
         "fresh": len(ranked) + known,
+        "unseen_fresh": len(ranked),
         "known_skipped": known,
         "stale_dropped": stale,
         "unknown_posted": unknown,
@@ -1630,8 +1670,17 @@ async def run(*, now=None, **kwargs):
     """Run one Upwork scrape cycle and write database/scraper/upwork_jobs.json."""
     started = time.time()
     DISCOVERY_ALERTS.clear()
+    existing = _load_snapshot(str(OUTPUT_FILE))
+    seen_state = load_json(str(EMITTED_URLS_FILE), {})
+    durable_seen = seen_state.get("urls", []) if isinstance(seen_state, dict) else []
+    known_urls = {
+        record.get("Link") or record.get("url") or ""
+        for record in existing
+        if isinstance(record, dict)
+    }
+    known_urls.update(url for url in durable_seen if isinstance(url, str))
     try:
-        jobs = await scrape_upwork()
+        jobs = await scrape_upwork(exclude_urls=known_urls, now=now)
     except Exception as exc:
         record_rate_limit(SOURCE_ID, reason=f"upwork scrape failed: {exc}")
         print(f"[Upwork] scrape failed: {type(exc).__name__}: {exc}")
@@ -1642,15 +1691,14 @@ async def run(*, now=None, **kwargs):
     # fetching detail pages for cards that will be dropped anyway. Jobs already
     # in the snapshot are skipped so each poll advances to the next-newest
     # unseen card instead of re-emitting the same top card for ten minutes.
-    existing = _load_snapshot(str(OUTPUT_FILE))
-    known_urls = {
-        record.get("Link") or record.get("url") or ""
-        for record in existing
-        if isinstance(record, dict)
-    }
+    cycle_now = float(now() if callable(now) else (time.time() if now is None else now))
     jobs, freshness = select_fresh_upwork_jobs(
         jobs, now=now, exclude_urls=known_urls
     )
+    for job in jobs:
+        age = parse_posted_age_seconds(job.get("Posted") or job.get("posted"), now=cycle_now)
+        if age is not None:
+            job["_freshness_posted_at"] = cycle_now - age
     discovered_cards = freshness["candidates"]
     print(f"[Upwork] freshness {json.dumps(freshness, ensure_ascii=False)}")
     if freshness["unknown_posted"]:
@@ -1675,6 +1723,17 @@ async def run(*, now=None, **kwargs):
         jobs = await scrape_upwork_details(jobs)
 
     # Filter/dedupe/output.
+    # Relative labels age from the scrape timestamp, even when enrichment
+    # takes time. Drop candidates that crossed the hard window before output.
+    jobs = [
+        job for job in jobs
+        if UPWORK_MAX_AGE_MINUTES <= 0
+        or (
+            job.get("_freshness_posted_at") is not None
+            and cycle_now - float(job["_freshness_posted_at"])
+            <= UPWORK_MAX_AGE_MINUTES * 60
+        )
+    ]
     fresh, stale_dropped = filter_fresh_jobs(jobs, now=now, max_age_days=MAX_JOB_AGE_DAYS)
     # Deduplicate by link.
     deduped = []
@@ -1706,6 +1765,13 @@ async def run(*, now=None, **kwargs):
     output = to_output_schema(output_jobs)
     merged = _merge_snapshot(existing, output, platform=PLATFORM)
     atomic_write_json(str(OUTPUT_FILE), merged)
+    if output:
+        known_urls.update(record.get("url", "") for record in output)
+        known_urls.discard("")
+        atomic_write_json(
+            str(EMITTED_URLS_FILE),
+            {"urls": sorted(known_urls)[-UPWORK_SEEN_MAX_URLS:]},
+        )
 
     # Seen-state is diagnostic only.
     try:

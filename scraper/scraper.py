@@ -59,9 +59,9 @@ LAUNCHER_STATE_FILE = scraper_data_file("scraper_launcher_state.json")
 # guard), and the guard budget is ~400 calls/day for the whole deployment.
 # Their scrapers emit one discovery card per poll, so the interval is the
 # volume knob while still keeping the emitted job fresh:
-#   * Freelancer 360s x 1 card -> ~240 raw jobs/day (~65 guard calls)
-#   * Upwork     120s x 1 card -> ~700 raw jobs/day (~232 guard calls), and
-#     the card is ranked by its own posted age with a 2-minute ceiling
+#   * Freelancer 360s x 1 card -> at most 240 raw jobs/day (~65 guard calls)
+#   * Upwork     120s x 1 card -> at most 720 raw jobs/day (~238 guard calls), and
+#     the card is ranked by its own posted age with a 10-minute ceiling
 #     (UPWORK_MAX_AGE_MINUTES), so stale postings never reach the snapshot.
 PLATFORMS = (
     ("linkedin", run_linkedin, 0),

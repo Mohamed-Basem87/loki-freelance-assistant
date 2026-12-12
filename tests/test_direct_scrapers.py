@@ -498,6 +498,50 @@ def test_emit_per_cycle_keeps_the_newest_and_leaves_the_rest_unseen(tmp_path):
     assert state["seen"] == ["2"]
 
 
+def test_emit_capped_candidate_expires_while_pending(tmp_path):
+    scraper = _listing_scraper(
+        tmp_path,
+        inline=False,
+        max_catchup_pages=0,
+        max_age_minutes=10,
+        drop_unknown_posted=True,
+        emit_per_cycle=1,
+        max_detail_attempts=5,
+        posted_by_id={"1": "1 minute ago", "2": "2 minutes ago"},
+    )
+    clock = [1000.0]
+
+    def handler(url):
+        if "/list?page=" in url:
+            return _page_listing({1: [1, 2]})(url)
+        raise RuntimeError("temporary detail failure")
+
+    first = asyncio.run(
+        scraper.run(
+            fetcher=FakeFetcher(handler),
+            now=lambda: clock[0],
+            sleep=SleepRecorder(),
+        )
+    )
+    assert first["pending"] == 1
+    state = load_state(scraper.state_file, "Example")
+    assert len(state["pending"]) == 1
+    assert state["pending"][0]["id"] == "1"
+
+    clock[0] = 1000.0 + 11 * 60
+    second = asyncio.run(
+        scraper.run(
+            fetcher=FakeFetcher(handler),
+            now=lambda: clock[0],
+            sleep=SleepRecorder(),
+        )
+    )
+    state = load_state(scraper.state_file, "Example")
+    assert state["pending"] == []
+    assert set(state["seen"]) == {"1", "2"}
+    assert second["stale_skipped"] >= 1
+
+
 def test_detail_corrected_posted_date_retires_a_bumped_listing(tmp_path):
     def parse_detail(card, response):
         # Mirrors Mostaql: the card showed a fresh republish date, but the
@@ -1301,6 +1345,7 @@ def test_upwork_selection_emits_only_the_newest_recent_card():
     assert stats == {
         "candidates": 6,
         "fresh": 2,
+        "unseen_fresh": 2,
         "known_skipped": 0,
         "stale_dropped": 3,
         "unknown_posted": 1,
@@ -1356,3 +1401,77 @@ def test_upwork_selection_emits_only_the_newest_recent_card():
     )
     assert selected == []
     assert stats["known_skipped"] == 3
+
+
+def test_upwork_run_persists_seen_urls_across_restart(tmp_path, monkeypatch):
+    import scraper.upwork_scraper as upwork
+
+    now = 1_700_000_000.0
+    monkeypatch.setattr(upwork, "OUTPUT_FILE", tmp_path / "upwork.json")
+    monkeypatch.setattr(upwork, "STATE_FILE", tmp_path / "upwork_state.json")
+    monkeypatch.setattr(upwork, "EMITTED_URLS_FILE", tmp_path / "emitted_urls.json")
+    monkeypatch.setattr(upwork, "UPWORK_MAX_AGE_MINUTES", 10.0)
+    monkeypatch.setattr(
+        upwork,
+        "scrape_upwork",
+        lambda **_kwargs: asyncio.sleep(0, result=[
+            {"Link": "https://upwork.example/jobs/a", "Title": "A", "Posted": "Posted just now", "Description": "Description A", "DescriptionSource": "search_card", "Platform": "Upwork"},
+            {"Link": "https://upwork.example/jobs/b", "Title": "B", "Posted": "Posted 1 minute ago", "Description": "Description B", "DescriptionSource": "search_card", "Platform": "Upwork"},
+        ]),
+    )
+    monkeypatch.setattr(upwork, "scrape_upwork_details", lambda jobs: asyncio.sleep(0, result=jobs))
+
+    first = asyncio.run(upwork.run(now=now))
+    second = asyncio.run(upwork.run(now=now + 60))
+
+    assert first["emitted"] == 1
+    assert second["emitted"] == 1
+    records = json.loads((tmp_path / "upwork.json").read_text(encoding="utf-8"))
+    assert {record["url"] for record in records} == {
+        "https://upwork.example/jobs/a",
+        "https://upwork.example/jobs/b",
+    }
+    seen_state = json.loads((tmp_path / "emitted_urls.json").read_text(encoding="utf-8"))
+    assert set(seen_state["urls"]) == {record["url"] for record in records}
+
+
+def test_upwork_search_probes_next_page_when_top_pool_has_no_eligible_job(monkeypatch):
+    import scraper.upwork_scraper as upwork
+
+    class Session:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return False
+
+    monkeypatch.setattr(upwork, "upwork_session", lambda: Session())
+    monkeypatch.setattr(upwork, "UPWORK_PER_PAGE", 2)
+    monkeypatch.setattr(upwork, "UPWORK_ROTATION_MAX_PAGES", 3)
+    calls = []
+
+    async def page(_session, _semaphore, *, page, **_kwargs):
+        calls.append(page)
+        card = {
+            "Link": f"https://upwork.example/jobs/{page}",
+            "Posted": "Posted 20 minutes ago" if page == 1 else "Posted 1 minute ago",
+        }
+        return {
+            "page": page,
+            "url": "",
+            "status": 200,
+            "error": None,
+            "jobs": [card, {**card, "Link": card["Link"] + "-second"}],
+            "total": 100,
+            "next": "next" if page == 1 else "",
+        }
+
+    monkeypatch.setattr(upwork, "fetch_upwork_search_page", page)
+    jobs = asyncio.run(
+        upwork.scrape_upwork(
+            exclude_urls={"https://upwork.example/jobs/already-emitted"},
+            now=1_700_000_000.0,
+        )
+    )
+    assert calls == [1, 2]
+    assert len(jobs) == 4

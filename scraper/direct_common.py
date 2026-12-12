@@ -761,6 +761,21 @@ class DirectScraper:
             return age > float(self.max_age_minutes) * 60.0
         return False
 
+    def _freeze_posted_age(self, card, now):
+        """Freeze relative listing ages at first discovery for pending retries."""
+        if self.max_age_minutes <= 0 or card.get("_freshness_posted_at") is not None:
+            return
+        age = parse_posted_age_seconds(card.get("posted"), now=now)
+        if age is not None:
+            card["_freshness_posted_at"] = float(now) - age
+
+    def _card_is_past_freshness(self, card, now):
+        posted_at = card.get("_freshness_posted_at")
+        if posted_at is not None and self.max_age_minutes > 0:
+            age = max(0.0, float(now) - float(posted_at))
+            return age > float(self.max_age_minutes) * 60.0
+        return self._is_past_freshness(card.get("posted"), now)
+
     async def _discover(self, state, *, budget, metrics, fetcher, now, sleep):
         """Bounded newest-first discovery plus slow durable catch-up.
 
@@ -787,6 +802,21 @@ class DirectScraper:
         new_cards = []
         stale_cards = []
         stale_card_ids = set()
+        deferred = []
+        for item in state.get("emit_deferred") or []:
+            if not isinstance(item, dict):
+                continue
+            card = dict(item)
+            self._freeze_posted_age(card, current)
+            card_id = self._card_id(card)
+            if card_id:
+                known.add(card_id)
+            if self._card_is_past_freshness(card, current):
+                stale_cards.append(card)
+                stale_card_ids.add(card_id)
+                metrics["stale_skipped"] += 1
+            else:
+                deferred.append(card)
         pages_fetched = 0
         page_cache = {}
         cursor_updates = {}
@@ -812,7 +842,9 @@ class DirectScraper:
         def collect(cards):
             found = []
             for card in cards:
-                stale = self._is_past_freshness(card.get("posted"), current)
+                card = dict(card)
+                self._freeze_posted_age(card, current)
+                stale = self._card_is_past_freshness(card, current)
                 if stale:
                     # Recheck stale listings even when their id is already in
                     # durable state. This lets catch-up retire entries that
@@ -953,6 +985,11 @@ class DirectScraper:
         cursor_updates["catchup_start_page"] = recovery_start_page
         cursor_updates["catchup_due"] = catchup_due
 
+        # Deferred cards retain their original age reference across cycles.
+        # Reconsider them before newly discovered work, but do not mark them
+        # seen until actually emitted.
+        new_cards = deferred + new_cards
+
         # Optional per-cycle emission cap. Discovery can return a bubble of new
         # cards (a burst, or a candidate pool fetched specifically to rank
         # freshness). Keep only the newest N so the expensive downstream
@@ -960,6 +997,7 @@ class DirectScraper:
         # are still fresh, so a later cycle emits them while inside the window.
         emit_emitted = len(new_cards)
         discovered_new = len(new_cards)
+        all_new_cards = list(new_cards)
         if self.emit_per_cycle > 0 and len(new_cards) > self.emit_per_cycle:
             def _card_age(card):
                 age = parse_posted_age_seconds(card.get("posted"), now=current)
@@ -967,6 +1005,11 @@ class DirectScraper:
 
             new_cards = sorted(new_cards, key=_card_age)[: self.emit_per_cycle]
             emit_emitted = len(new_cards)
+        emitted_ids = {self._card_id(card) for card in new_cards}
+        cursor_updates["emit_deferred"] = [
+            dict(card) for card in all_new_cards
+            if self._card_id(card) not in emitted_ids
+        ]
 
         self._log(
             "discover",
@@ -1239,7 +1282,7 @@ class DirectScraper:
                     if card_id:
                         if card_id in stale_ids:
                             continue
-                        if self._is_past_freshness(item.get("posted"), current):
+                        if self._card_is_past_freshness(item, current):
                             stale_ids.add(card_id)
                             stale_cards.append(item)
                             metrics["stale_skipped"] += 1
@@ -1256,6 +1299,16 @@ class DirectScraper:
                     entry["attempts"] = 0
                     entry["first_seen_at"] = current
                 pending_by_id[card_id] = entry
+
+            # A capped discovery remains unseen, but once queued it must not
+            # gain extra life merely because detail processing was deferred.
+            for card_id, item in list(pending_by_id.items()):
+                self._freeze_posted_age(item, current)
+                if self._card_is_past_freshness(item, current):
+                    stale_ids.add(card_id)
+                    stale_cards.append(item)
+                    pending_by_id.pop(card_id)
+                    metrics["stale_skipped"] += 1
 
             capped = False
             if len(pending_by_id) > self.max_pending > 0:
@@ -1347,6 +1400,7 @@ class DirectScraper:
 
             state["seen"] = seen
             state["pending"] = list(remaining.values())
+            state["emit_deferred"] = cursor_updates.get("emit_deferred", [])
             if capped:
                 # Do not advance the catch-up cursor past cards we could not
                 # queue. If a catch-up sweep ran this cycle, rewind to the page
