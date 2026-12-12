@@ -180,6 +180,25 @@ _ENGLISH_RELATIVE = re.compile(
     re.IGNORECASE,
 )
 
+# Marketplace wrappers around a relative date ("Posted 20 minutes ago",
+# "Reposted 2 hours ago"). Stripped before matching so the label is parseable.
+_POSTED_LABEL_PREFIX = re.compile(
+    r"^(?:posted|published|reposted|added|created|updated|listed)\b[\s:]*(?:on\s+)?",
+    re.IGNORECASE,
+)
+
+# Labels that mean "just now" rather than a count/unit pair.
+_ZERO_AGE_LABELS = {
+    "now",
+    "just now",
+    "today just now",
+    "moments ago",
+    "moment ago",
+    "a moment ago",
+    "few moments ago",
+    "seconds ago",
+}
+
 # Arabic relative labels ("منذ ٣ أيام", "منذ يومين", "منذ ساعة"). Longest /
 # plural forms first so the substring match picks the right unit.
 _ARABIC_UNITS = (
@@ -313,10 +332,12 @@ def parse_posted_age_seconds(posted, now=None):
     Accepts the formats the scrapers actually receive:
       * epoch seconds/milliseconds (Freelancer ``submitdate``),
       * ISO-8601 dates/datetimes (Mostaql ``<time datetime>``),
-      * English relative labels ("2 days ago" -- Wuzzuf/LinkedIn),
+      * English relative labels, with or without a marketplace prefix
+        ("2 days ago", "Posted 20 minutes ago" -- Wuzzuf/LinkedIn/Upwork),
       * Arabic relative labels ("منذ ٣ أيام" -- Nafezly/Kafiil).
     ``None`` (or an unparseable value) means "unknown": callers must keep the
-    job rather than drop it.
+    job rather than drop it. Callers that need a hard age guarantee (Upwork's
+    freshness gate) drop unknown values explicitly.
     """
     if posted is None:
         return None
@@ -326,6 +347,25 @@ def parse_posted_age_seconds(posted, now=None):
         text = clean_text(str(posted))
         if not text or text.upper() in {"N/A", "NA", "NONE", "-"}:
             return None
+
+        # Upwork and other marketplaces wrap the relative value in a label:
+        # "Posted 20 minutes ago", "Reposted 2 hours ago", "Posted: 30+
+        # minutes ago". Without stripping it, the label is unparseable and a
+        # day-old posting is treated as "unknown" (i.e. fresh) forever.
+        text = _POSTED_LABEL_PREFIX.sub("", text, count=1).strip(" :")
+        # "Posted 30+ minutes ago" -> "30 minutes ago"; timezone offsets such
+        # as "+00:00" are untouched because the plus must precede a unit word.
+        text = re.sub(
+            r"\s*\+\s*(?=(?:sec|second|min|minute|hour|hr|day|week|month|year))",
+            " ",
+            text,
+            flags=re.IGNORECASE,
+        ).strip()
+        lowered = text.lower()
+        if lowered in _ZERO_AGE_LABELS:
+            return 0.0
+        if lowered == "yesterday":
+            return float(_SECONDS_PER_UNIT["day"])
 
         # Epoch seconds / milliseconds. Require >= 1e9 so a bare YYYYMMDD
         # date (which fromisoformat also accepts) is never mistaken for one.

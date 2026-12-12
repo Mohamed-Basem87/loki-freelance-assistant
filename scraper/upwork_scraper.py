@@ -98,11 +98,22 @@ UPWORK_IMPERSONATIONS = (
 )
 UPWORK_IMPERSONATION = UPWORK_IMPERSONATIONS[0]
 
-# One card per poll, one page. Combined with the launcher's 180s interval this
-# is ~480 discovered jobs/day; the search is recency-sorted, so the single card
-# is the newest posting and volume is paced by the poll cadence, not by paging.
-UPWORK_PER_PAGE = 1
+# Upwork's guest search is nominally recency-sorted, but the top card can be an
+# older posting that was bumped by client activity (bids/edits). So we fetch a
+# small candidate pool, rank the cards by their own "Posted ... ago" label, and
+# emit only the single newest one. Emitting one job per poll is what keeps the
+# volume (and therefore guard calls) bounded; polling more often only makes the
+# emitted job fresher.
+UPWORK_CANDIDATE_POOL = 10
+UPWORK_PER_PAGE = UPWORK_CANDIDATE_POOL
 MAX_UPWORK_PAGES = 1
+UPWORK_EMIT_PER_CYCLE = 1
+# Hard age ceiling for the emitted job. Anything older is dropped at discovery:
+# it never reaches the snapshot, so it can never be notified or retried later.
+try:
+    UPWORK_MAX_AGE_MINUTES = float(os.getenv("UPWORK_MAX_AGE_MINUTES") or 2)
+except (TypeError, ValueError):
+    UPWORK_MAX_AGE_MINUTES = 2.0
 UPWORK_JOB_TYPE = None
 UPWORK_SORT_BY = "recency"
 UPWORK_DETAIL_MAX_PER_RUN = 15
@@ -1545,6 +1556,57 @@ def _merge_snapshot(existing, fresh, platform=PLATFORM):
     return merged
 
 
+def select_fresh_upwork_jobs(
+    jobs,
+    *,
+    now=None,
+    max_age_minutes=None,
+    limit=None,
+):
+    """Rank cards by their own posted age and return the newest few.
+
+    Upwork's card label ("Posted 20 minutes ago") is the only temporal signal
+    on the guest search page. Cards older than ``max_age_minutes`` are dropped,
+    and so are cards whose label cannot be parsed: treating an unknown age as
+    "fresh" is exactly how day-old postings used to leak into notifications.
+    """
+    max_age_seconds = (
+        UPWORK_MAX_AGE_MINUTES if max_age_minutes is None else float(max_age_minutes)
+    ) * 60.0
+    limit = UPWORK_EMIT_PER_CYCLE if limit is None else max(0, int(limit))
+    now_value = float(now() if callable(now) else (time.time() if now is None else now))
+
+    ranked = []
+    stale = 0
+    unknown = 0
+    for job in jobs or ():
+        if not isinstance(job, dict):
+            continue
+        age = parse_posted_age_seconds(
+            job.get("Posted") or job.get("posted"),
+            now=now_value,
+        )
+        if age is None:
+            unknown += 1
+            continue
+        if max_age_seconds > 0 and age > max_age_seconds:
+            stale += 1
+            continue
+        ranked.append((age, job))
+
+    ranked.sort(key=lambda item: item[0])
+    emitted = [job for _age, job in ranked[:limit]]
+    stats = {
+        "candidates": len(jobs or ()),
+        "fresh": len(ranked),
+        "stale_dropped": stale,
+        "unknown_posted": unknown,
+        "emitted": len(emitted),
+        "oldest_emitted_seconds": round(ranked[0][0], 1) if emitted else None,
+    }
+    return emitted, stats
+
+
 async def run(*, now=None, **kwargs):
     """Run one Upwork scrape cycle and write database/scraper/upwork_jobs.json."""
     started = time.time()
@@ -1555,6 +1617,28 @@ async def run(*, now=None, **kwargs):
         record_rate_limit(SOURCE_ID, reason=f"upwork scrape failed: {exc}")
         print(f"[Upwork] scrape failed: {type(exc).__name__}: {exc}")
         raise
+
+    # Freshness gate: keep only the newest card(s) that are genuinely recent,
+    # then enrich just those. Applying this before detail enrichment avoids
+    # fetching detail pages for cards that will be dropped anyway.
+    jobs, freshness = select_fresh_upwork_jobs(jobs, now=now)
+    discovered_cards = freshness["candidates"]
+    print(f"[Upwork] freshness {json.dumps(freshness, ensure_ascii=False)}")
+    if freshness["unknown_posted"]:
+        print(
+            f"[Upwork] {freshness['unknown_posted']} card(s) had an unparseable "
+            "posted label and were dropped"
+        )
+    if freshness["candidates"] and not jobs:
+        # Silent starvation is worse than a visible alert: if this fires
+        # repeatedly, the card selector or the posted label changed and the
+        # freshness gate is dropping everything.
+        DISCOVERY_ALERTS.append(
+            "upwork freshness gate emitted 0 jobs from "
+            f"{freshness['candidates']} candidate(s) "
+            f"(stale={freshness['stale_dropped']}, "
+            f"unknown={freshness['unknown_posted']})"
+        )
 
     # Detail enrichment (uses the existing cache/cooldown logic).
     if jobs:
@@ -1616,8 +1700,10 @@ async def run(*, now=None, **kwargs):
     result = {
         "platform": PLATFORM,
         "source_id": SOURCE_ID,
-        "discovered": len(jobs),
+        "discovered": discovered_cards,
+        "emitted": len(jobs),
         "fresh": len(fresh),
+        "freshness": freshness,
         "output": len(output),
         "snapshot_total": len(merged),
         "new_since_last_run": new_count,

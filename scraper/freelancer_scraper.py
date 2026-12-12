@@ -39,8 +39,8 @@ OUTPUT_FILE = scraper_data_file("freelancer_jobs.json")
 STATE_FILE = scraper_data_file("freelancer_seen_jobs_state.json")
 
 # Discovery is deliberately capacity-limited: one listing card per poll keeps
-# Freelancer's guard-call cost bounded, and the launcher's 300s interval turns
-# that into ~288 discovered jobs/day (was ~892 at 50 cards/60s). The forward
+# Freelancer's guard-call cost bounded, and the launcher's 360s interval turns
+# that into ~240 discovered jobs/day (was ~892 at 50 cards/60s). The forward
 # scan must stay at one page: because the offset steps by PER_PAGE, forward
 # pages would multiply the per-poll card budget and undo the throttle.
 PER_PAGE = 1

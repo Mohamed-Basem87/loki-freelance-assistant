@@ -297,6 +297,12 @@ def test_parse_posted_age_seconds_handles_marketplace_formats():
     assert parse_posted_age_seconds("an hour ago", now) == 3600
     assert parse_posted_age_seconds("5 mins ago", now) == 300
     assert parse_posted_age_seconds("30 mins", now) == 1800
+    # Marketplace wrappers (Upwork cards) must not defeat the relative parse.
+    assert parse_posted_age_seconds("Posted 20 minutes ago", now) == 1200
+    assert parse_posted_age_seconds("Posted: 2 hours ago", now) == 7200
+    assert parse_posted_age_seconds("Reposted 30+ minutes ago", now) == 1800
+    assert parse_posted_age_seconds("Posted yesterday", now) == 86400
+    assert parse_posted_age_seconds("Posted just now", now) == 0
     # Arabic relative labels, including Arabic-Indic digits and the dual form.
     assert parse_posted_age_seconds("منذ 3 أيام", now) == 259200
     assert parse_posted_age_seconds("منذ ٣ أيام", now) == 259200
@@ -1208,3 +1214,41 @@ def test_atomic_write_leaves_previous_file_untouched_on_failure(tmp_path):
 
     assert json.loads(target.read_text(encoding="utf-8")) == [{"url": "old"}]
     assert list(tmp_path.glob(".*.tmp")) == []
+
+
+def test_upwork_selection_emits_only_the_newest_recent_card():
+    from scraper.upwork_scraper import select_fresh_upwork_jobs
+
+    now = 1_700_000_000.0
+    jobs = [
+        {"Link": "https://upwork.example/jobs/old", "Posted": "Posted 1 day ago"},
+        {"Link": "https://upwork.example/jobs/stale", "Posted": "Posted 20 minutes ago"},
+        {"Link": "https://upwork.example/jobs/bumped", "Posted": "Posted 3 minutes ago"},
+        {"Link": "https://upwork.example/jobs/fresh", "Posted": "Posted 30 seconds ago"},
+        {"Link": "https://upwork.example/jobs/fresher", "Posted": "Posted just now"},
+        {"Link": "https://upwork.example/jobs/unknown", "Posted": "Posted on Jan 5"},
+    ]
+
+    selected, stats = select_fresh_upwork_jobs(jobs, now=now, max_age_minutes=2)
+    assert [job["Link"] for job in selected] == [
+        "https://upwork.example/jobs/fresher"
+    ]
+    assert stats == {
+        "candidates": 6,
+        "fresh": 2,
+        "stale_dropped": 3,
+        "unknown_posted": 1,
+        "emitted": 1,
+        "oldest_emitted_seconds": 0.0,
+    }
+
+    # A wider window keeps the ranking and still caps the emitted count.
+    selected, stats = select_fresh_upwork_jobs(
+        jobs, now=now, max_age_minutes=30, limit=2
+    )
+    assert [job["Link"] for job in selected] == [
+        "https://upwork.example/jobs/fresher",
+        "https://upwork.example/jobs/fresh",
+    ]
+    assert stats["stale_dropped"] == 1
+    assert stats["emitted"] == 2

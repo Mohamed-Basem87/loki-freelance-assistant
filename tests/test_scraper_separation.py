@@ -297,7 +297,7 @@ def test_launcher_default_platforms_use_guard_bounded_cadence(monkeypatch):
     import scraper.scraper as launcher
 
     assert [interval for _name, _runner, interval in launcher.PLATFORMS] == [
-        0, 0, 0, 0, 0, 300, 180
+        0, 0, 0, 0, 0, 360, 120
     ]
     due = launcher._due_platforms({}, 1000.0)
     assert [name for name, _runner in due] == [

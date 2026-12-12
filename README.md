@@ -179,7 +179,7 @@ pipeline:
     `scraper/scraper.py`. Each writes its own snapshot under
     `database/scraper/`; the matching file adapter reads only that
     platform's snapshot. They run **inside the container** on a 60-second
-    launcher tick, with Freelancer (300s) and Upwork (180s) gated so their
+    launcher tick, with Freelancer (360s) and Upwork (120s) gated so their
     volume stays inside the shared notification-guard budget. A `429`/`403`
     (or `Retry-After`) puts that platform into a persisted per-origin
     cooldown (5 minutes, doubling per consecutive hit up to 40 minutes), so

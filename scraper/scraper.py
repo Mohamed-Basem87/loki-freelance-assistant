@@ -5,7 +5,7 @@ launcher only schedules them; a failure on one platform is reported without
 stopping the others.
 
 Launcher ticks every 60 seconds. Most direct scrapers are attempted on every
-tick; Freelancer (300s) and Upwork (180s) are cadence-gated because their
+tick; Freelancer (360s) and Upwork (120s) are cadence-gated because their
 snapshots feed the expensive LLM/notification-guard stages, whose shared
 budget is ~400 guard calls/day. Politeness is still enforced per origin:
 
@@ -57,18 +57,20 @@ LAUNCHER_STATE_FILE = scraper_data_file("scraper_launcher_state.json")
 # Freelancer and Upwork are cadence-throttled instead of running every tick:
 # both feed expensive downstream stages (LLM arbitration + notification
 # guard), and the guard budget is ~400 calls/day for the whole deployment.
-# Their scrapers are also capacity-limited to one discovery card per poll, so
-# the interval is the real volume knob:
-#   * Freelancer 300s x 1 card  -> ~288 raw jobs/day (~78 guard calls)
-#   * Upwork     180s x 1 card  -> ~480 raw jobs/day (~159 guard calls)
+# Their scrapers emit one discovery card per poll, so the interval is the
+# volume knob while still keeping the emitted job fresh:
+#   * Freelancer 360s x 1 card -> ~240 raw jobs/day (~65 guard calls)
+#   * Upwork     120s x 1 card -> ~700 raw jobs/day (~232 guard calls), and
+#     the card is ranked by its own posted age with a 2-minute ceiling
+#     (UPWORK_MAX_AGE_MINUTES), so stale postings never reach the snapshot.
 PLATFORMS = (
     ("linkedin", run_linkedin, 0),
     ("wuzzuf", run_wuzzuf, 0),
     ("mostaql", run_mostaql, 0),
     ("kafiil", run_kafiil, 0),
     ("nafezly", run_nafezly, 0),
-    ("freelancer", run_freelancer, 300),
-    ("upwork", run_upwork, 180),
+    ("freelancer", run_freelancer, 360),
+    ("upwork", run_upwork, 120),
 )
 
 
