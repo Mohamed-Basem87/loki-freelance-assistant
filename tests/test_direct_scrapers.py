@@ -1435,6 +1435,42 @@ def test_upwork_run_persists_seen_urls_across_restart(tmp_path, monkeypatch):
     assert set(seen_state["urls"]) == {record["url"] for record in records}
 
 
+def test_upwork_drops_job_that_ages_out_during_enrichment(tmp_path, monkeypatch):
+    import scraper.upwork_scraper as upwork
+
+    cycle_now = 1_700_000_000.0
+    clock = [cycle_now]
+    monkeypatch.setattr(upwork, "OUTPUT_FILE", tmp_path / "upwork.json")
+    monkeypatch.setattr(upwork, "STATE_FILE", tmp_path / "upwork_state.json")
+    monkeypatch.setattr(upwork, "EMITTED_URLS_FILE", tmp_path / "emitted_urls.json")
+    monkeypatch.setattr(upwork, "UPWORK_MAX_AGE_MINUTES", 10.0)
+    monkeypatch.setattr(
+        upwork,
+        "scrape_upwork",
+        lambda **_kwargs: asyncio.sleep(0, result=[
+            {
+                "Link": "https://upwork.example/jobs/aging",
+                "Title": "Aging job",
+                "Posted": "Posted 2 minutes ago",
+                "Description": "Description",
+                "DescriptionSource": "search_card",
+                "Platform": "Upwork",
+            }
+        ]),
+    )
+
+    async def slow_enrichment(jobs):
+        clock[0] = cycle_now + 9 * 60
+        return jobs
+
+    monkeypatch.setattr(upwork, "scrape_upwork_details", slow_enrichment)
+
+    result = asyncio.run(upwork.run(now=lambda: clock[0]))
+
+    assert result["emitted"] == 0
+    assert json.loads((tmp_path / "upwork.json").read_text(encoding="utf-8")) == []
+
+
 def test_upwork_search_probes_next_page_when_top_pool_has_no_eligible_job(monkeypatch):
     import scraper.upwork_scraper as upwork
 

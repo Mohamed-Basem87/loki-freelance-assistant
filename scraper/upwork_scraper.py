@@ -1723,18 +1723,22 @@ async def run(*, now=None, **kwargs):
         jobs = await scrape_upwork_details(jobs)
 
     # Filter/dedupe/output.
-    # Relative labels age from the scrape timestamp, even when enrichment
-    # takes time. Drop candidates that crossed the hard window before output.
+    # Relative labels are frozen at discovery, but the age limit applies at
+    # output time too. Enrichment can take long enough for a selected card to
+    # cross the hard window.
+    output_now = float(now() if callable(now) else (time.time() if now is None else now))
     jobs = [
         job for job in jobs
         if UPWORK_MAX_AGE_MINUTES <= 0
         or (
             job.get("_freshness_posted_at") is not None
-            and cycle_now - float(job["_freshness_posted_at"])
+            and output_now - float(job["_freshness_posted_at"])
             <= UPWORK_MAX_AGE_MINUTES * 60
         )
     ]
-    fresh, stale_dropped = filter_fresh_jobs(jobs, now=now, max_age_days=MAX_JOB_AGE_DAYS)
+    fresh, stale_dropped = filter_fresh_jobs(
+        jobs, now=output_now, max_age_days=MAX_JOB_AGE_DAYS
+    )
     # Deduplicate by link.
     deduped = []
     seen = set()
