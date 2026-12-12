@@ -42,6 +42,7 @@ try:
         clean_text,
         get_attr,
         is_job_stale,
+        parse_posted_age_seconds,
         strip_html_tags,
     )
 except ImportError:  # direct execution: python scraper/<platform>_scraper.py
@@ -52,6 +53,7 @@ except ImportError:  # direct execution: python scraper/<platform>_scraper.py
         clean_text,
         get_attr,
         is_job_stale,
+        parse_posted_age_seconds,
         strip_html_tags,
     )
 
@@ -587,6 +589,17 @@ class DirectScraper:
     max_pending: int = DEFAULT_MAX_PENDING
     max_seen: int = DEFAULT_MAX_SEEN
     max_job_age_days: float = MAX_JOB_AGE_DAYS
+    # Optional tighter freshness ceiling for cadence-throttled feeds. Zero
+    # disables it (the default); ``max_job_age_days`` still applies. When set,
+    # a card older than this, or (with ``drop_unknown_posted``) one whose
+    # posted label cannot be parsed, is dropped at discovery and marked seen so
+    # it can never be notified or retried later.
+    max_age_minutes: float = 0.0
+    drop_unknown_posted: bool = False
+    # Optional cap on how many fresh cards one cycle may hand to the detail /
+    # output stage. Cards beyond the cap stay unseen (they are still fresh) and
+    # are emitted by a later cycle while they remain inside the window.
+    emit_per_cycle: int = 0
     request_headers: dict = field(default_factory=dict)
     blocked_markers: tuple = ()
 
@@ -729,6 +742,25 @@ class DirectScraper:
             normalized.append(card)
         return normalized
 
+    def _is_past_freshness(self, posted, now):
+        """True when ``posted`` is older than this scraper's freshness limits.
+
+        ``max_job_age_days`` is the broad shared window; the optional
+        ``max_age_minutes`` is the tighter ceiling used by cadence-throttled
+        feeds (Freelancer) so a bid-bumped old project cannot be notified
+        hours later. An unknown age is kept unless ``drop_unknown_posted`` is
+        set, in which case it is treated as stale -- "unknown" must not mean
+        "fresh" for a feed with a hard recency promise.
+        """
+        if is_job_stale(posted, now=now, max_age_days=self.max_job_age_days):
+            return True
+        if self.max_age_minutes > 0:
+            age = parse_posted_age_seconds(posted, now=now)
+            if age is None:
+                return bool(self.drop_unknown_posted)
+            return age > float(self.max_age_minutes) * 60.0
+        return False
+
     async def _discover(self, state, *, budget, metrics, fetcher, now, sleep):
         """Bounded newest-first discovery plus slow durable catch-up.
 
@@ -780,11 +812,7 @@ class DirectScraper:
         def collect(cards):
             found = []
             for card in cards:
-                stale = is_job_stale(
-                    card.get("posted"),
-                    now=current,
-                    max_age_days=self.max_job_age_days,
-                )
+                stale = self._is_past_freshness(card.get("posted"), current)
                 if stale:
                     # Recheck stale listings even when their id is already in
                     # durable state. This lets catch-up retire entries that
@@ -925,10 +953,26 @@ class DirectScraper:
         cursor_updates["catchup_start_page"] = recovery_start_page
         cursor_updates["catchup_due"] = catchup_due
 
+        # Optional per-cycle emission cap. Discovery can return a bubble of new
+        # cards (a burst, or a candidate pool fetched specifically to rank
+        # freshness). Keep only the newest N so the expensive downstream
+        # stages stay bounded. The dropped cards are *not* marked seen -- they
+        # are still fresh, so a later cycle emits them while inside the window.
+        emit_emitted = len(new_cards)
+        discovered_new = len(new_cards)
+        if self.emit_per_cycle > 0 and len(new_cards) > self.emit_per_cycle:
+            def _card_age(card):
+                age = parse_posted_age_seconds(card.get("posted"), now=current)
+                return float("inf") if age is None else age
+
+            new_cards = sorted(new_cards, key=_card_age)[: self.emit_per_cycle]
+            emit_emitted = len(new_cards)
+
         self._log(
             "discover",
             pages=pages_fetched,
-            new=len(new_cards),
+            new=discovered_new,
+            emitted=emit_emitted,
             stale_skipped=len(stale_cards),
             catchup_page=cursor_updates.get("catchup_page"),
             catchup_due=catchup_due,
@@ -1018,10 +1062,8 @@ class DirectScraper:
                 # corrected value; only a confidently stale result is
                 # dropped, and it is not queued for retry.
                 corrected_posted = (parsed or {}).get("posted")
-                if corrected_posted and is_job_stale(
-                    corrected_posted,
-                    now=current,
-                    max_age_days=self.max_job_age_days,
+                if corrected_posted and self._is_past_freshness(
+                    corrected_posted, current
                 ):
                     stale.append(card)
                     metrics["stale_skipped"] += 1
@@ -1197,11 +1239,7 @@ class DirectScraper:
                     if card_id:
                         if card_id in stale_ids:
                             continue
-                        if is_job_stale(
-                            item.get("posted"),
-                            now=current,
-                            max_age_days=self.max_job_age_days,
-                        ):
+                        if self._is_past_freshness(item.get("posted"), current):
                             stale_ids.add(card_id)
                             stale_cards.append(item)
                             metrics["stale_skipped"] += 1

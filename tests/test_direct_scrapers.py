@@ -267,8 +267,8 @@ def test_freelancer_api_parsing_uses_inline_description():
     assert cards[0]["description"] == "Full description"
     assert parse_detail(cards[0], None)["description"] == "Full description"
 
-    assert "offset=1" in build_listing_url(2)
-    assert "limit=1" in build_listing_url(1)
+    assert "offset=10" in build_listing_url(2)
+    assert "limit=10" in build_listing_url(1)
     assert "full_description=true" in build_listing_url(1)
 
 
@@ -431,6 +431,71 @@ def test_stale_known_card_is_removed_from_existing_snapshot(tmp_path):
     assert result["persisted"] == 0
     assert fetcher.calls == ["https://example.invalid/list?page=1"]
     assert json.loads(Path(scraper.output_file).read_text(encoding="utf-8")) == []
+
+
+def test_minute_freshness_gate_drops_stale_and_unknown_cards(tmp_path):
+    scraper = _listing_scraper(
+        tmp_path,
+        max_catchup_pages=0,
+        max_job_age_days=7,
+        max_age_minutes=10,
+        drop_unknown_posted=True,
+        posted_by_id={
+            "1": "20 minutes ago",
+            "2": "5 minutes ago",
+            "3": "",
+            "4": "2 hours ago",
+        },
+    )
+    fetcher = FakeFetcher(_page_listing({1: [1, 2, 3, 4]}))
+
+    result = asyncio.run(
+        scraper.run(fetcher=fetcher, now=lambda: 1000.0, sleep=SleepRecorder())
+    )
+
+    assert result["new"] == 1
+    assert result["stale_skipped"] == 3
+    assert result["persisted"] == 1
+    snapshot = json.loads(Path(scraper.output_file).read_text(encoding="utf-8"))
+    assert [record["url"] for record in snapshot] == [
+        "https://example.invalid/project/2"
+    ]
+    # Unknown (empty) and too-old labels are remembered as seen, so they are
+    # not re-evaluated every cycle and can never be notified later.
+    state = load_state(scraper.state_file, "Example")
+    assert set(state["seen"]) == {"1", "2", "3", "4"}
+
+
+def test_emit_per_cycle_keeps_the_newest_and_leaves_the_rest_unseen(tmp_path):
+    scraper = _listing_scraper(
+        tmp_path,
+        max_catchup_pages=0,
+        max_job_age_days=7,
+        max_age_minutes=10,
+        drop_unknown_posted=True,
+        emit_per_cycle=1,
+        posted_by_id={
+            "1": "8 minutes ago",
+            "2": "1 minute ago",
+            "3": "5 minutes ago",
+        },
+    )
+    fetcher = FakeFetcher(_page_listing({1: [1, 2, 3]}))
+
+    result = asyncio.run(
+        scraper.run(fetcher=fetcher, now=lambda: 1000.0, sleep=SleepRecorder())
+    )
+
+    assert result["new"] == 1
+    assert result["persisted"] == 1
+    snapshot = json.loads(Path(scraper.output_file).read_text(encoding="utf-8"))
+    assert [record["url"] for record in snapshot] == [
+        "https://example.invalid/project/2"
+    ]
+    # The capped cards are still fresh, so they are not marked seen: a later
+    # cycle emits them while they remain inside the window.
+    state = load_state(scraper.state_file, "Example")
+    assert state["seen"] == ["2"]
 
 
 def test_detail_corrected_posted_date_retires_a_bumped_listing(tmp_path):
@@ -1236,6 +1301,7 @@ def test_upwork_selection_emits_only_the_newest_recent_card():
     assert stats == {
         "candidates": 6,
         "fresh": 2,
+        "known_skipped": 0,
         "stale_dropped": 3,
         "unknown_posted": 1,
         "emitted": 1,
@@ -1252,3 +1318,41 @@ def test_upwork_selection_emits_only_the_newest_recent_card():
     ]
     assert stats["stale_dropped"] == 1
     assert stats["emitted"] == 2
+
+    # A 10-minute ceiling (the shipped default) drops the 20-minute card but
+    # keeps the 3-minute one.
+    selected, stats = select_fresh_upwork_jobs(
+        jobs, now=now, max_age_minutes=10, limit=5
+    )
+    links = [job["Link"] for job in selected]
+    assert "https://upwork.example/jobs/stale" not in links
+    assert "https://upwork.example/jobs/bumped" in links
+    assert stats["stale_dropped"] == 2
+    assert stats["emitted"] == 3
+
+    # Already-emitted jobs are skipped so the next-newest unseen card wins.
+    selected, stats = select_fresh_upwork_jobs(
+        jobs,
+        now=now,
+        max_age_minutes=10,
+        limit=1,
+        exclude_urls={"https://upwork.example/jobs/fresher"},
+    )
+    assert [job["Link"] for job in selected] == [
+        "https://upwork.example/jobs/fresh"
+    ]
+    assert stats["known_skipped"] == 1
+
+    excluded = {
+        "https://upwork.example/jobs/fresher",
+        "https://upwork.example/jobs/fresh",
+        "https://upwork.example/jobs/bumped",
+        "https://upwork.example/jobs/stale",
+        "https://upwork.example/jobs/old",
+        "https://upwork.example/jobs/unknown",
+    }
+    selected, stats = select_fresh_upwork_jobs(
+        jobs, now=now, max_age_minutes=10, exclude_urls=excluded
+    )
+    assert selected == []
+    assert stats["known_skipped"] == 3

@@ -634,18 +634,19 @@ modules.
 | Mostaql | `mostaql.com/projects?page=N`, 25 cards/page | HTML detail, description from `.carda__content` | numeric project id | 25 requests, 10 details, 2 listing pages, 1 catch-up page after a >15-min gap |
 | Kafiil | `kafiil.com/projects?page=N`, 10 cards/page | HTML detail, `تفاصيل المشروع` block | numeric project id | 25 requests, 10 details, 2 listing pages, 1 catch-up page after a >15-min gap |
 | Nafezly | `nafezly.com/projects?page=N`, 20 cards/page | tolerant JSON-LD `JobPosting` | numeric project id | 25 requests, 10 details, 2 listing pages, 1 catch-up page after a >15-min gap |
-| Upwork | guest search at `/nx/search/jobs/`, 1 card/page, recency sort | detail JSON-LD/DOM, falls back to card description | URL job id | 1 listing page / 10-card candidate pool, emits the 1 newest card posted within 2 minutes; up to 15 detail targets; 120s launcher interval (~700 cards/day); separate detail cooldown |
+| Upwork | guest search at `/nx/search/jobs/`, 10-card candidate pool, recency sort | detail JSON-LD/DOM, falls back to card description | URL job id | 1 listing page, ranks the pool by each card's posted label and emits the 1 newest card posted within 10 minutes; up to 15 detail targets; 120s launcher interval (~700 cards/day); separate detail cooldown |
 | LinkedIn | existing scraper | existing detail extraction | existing URL | 60s attempt; persisted cooldown on 429/403 |
 | Wuzzuf | existing scraper | existing detail extraction | existing URL | 60s attempt; persisted cooldown on 429/403 |
-| Freelancer | Freelancer API `projects/active`, 1 card/page, `sort=time_updated` | inline description from the listing (no detail request) | API numeric id | 1 listing request, 1 card, no forward or catch-up pages; 360s launcher interval (~240 cards/day) |
+| Freelancer | Freelancer API `projects/active`, 10-card candidate pool, `sort=time_updated` | inline description from the listing (no detail request) | API numeric id | 1 listing request, ranks the pool by `submitdate` and emits the 1 newest card posted within 10 minutes; no forward or catch-up pages; 360s launcher interval (~240 cards/day) |
 
 The launcher ticks every 60 seconds and runs each platform whose interval has
 elapsed. For Mostaql/Kafiil/Nafezly, a shared-engine direct cycle always
 fetches listing page 1, may fetch one more newer page
 when page 1 contains new cards, and normally fetches at most one older
 catch-up page (no more often than every 10 minutes). Freelancer runs the same
-engine with a one-card page and zero forward/catch-up pages, so each 360s
-cycle yields at most one listing card. Catch-up opens **only
+engine with a 10-card candidate page and zero forward/catch-up pages, ranks the
+cards by their own `submitdate`, and emits at most the newest one per 360s
+cycle. Catch-up opens **only
 when the previous successful cycle is more than 15 minutes old**; once open
 it stays open across subsequent successful cycles (each of which refreshes
 `last_success_at`) and walks one page per catch-up interval (at most every
@@ -660,12 +661,19 @@ non-positive value disables the cutoff); unknown/unparseable dates are
 always kept. For these shared-engine sources, the request budget is a hard
 per-cycle cap across listing and detail requests, including profile
 fallbacks; when exhausted, remaining work stays pending for the next cycle.
-Upwork searches one recency-sorted page (10 candidate cards), ranks them by their own posted label, and emits at most one job posted within the last two minutes; it enriches at
+Upwork searches one recency-sorted page (10 candidate cards), ranks them by their own posted label, and emits at most one job posted within the last ten minutes; it enriches at
 most 15 snapshot jobs. The ceiling is configurable with
-`UPWORK_MAX_AGE_MINUTES` (default 2; set it to `0` to disable the gate).
-Cards whose posted label cannot be parsed are dropped rather than kept, so a
-day-old posting can never slip through as "unknown"; an alert fires when a
-cycle has candidates but emits nothing. Its detail cache and ten-minute detail cooldown are
+`UPWORK_MAX_AGE_MINUTES` (default 10; set it to `0` to disable the gate).
+Jobs already present in the snapshot are skipped, so each poll advances to
+the next-newest unseen card instead of re-emitting the same top card for the
+whole window. Cards whose posted label cannot be parsed are dropped rather
+than kept, so a day-old posting can never slip through as "unknown"; an alert
+fires when a cycle has fresh candidates but emits nothing for a reason other
+than "all already emitted". Freelancer applies the same pattern
+inside the shared engine: `max_age_minutes` / `FREELANCER_MAX_AGE_MINUTES`
+(default 10) drops stale or unparseable `submitdate` cards before any snapshot
+or pending write, and `emit_per_cycle` emits only the newest fresh card. Its
+detail cache and ten-minute detail cooldown are
 independent of the shared-engine cursor/pending state. LinkedIn, Wuzzuf, and
 blocked Upwork discovery skip while a launcher cooldown is active and resume
 when it expires.
@@ -677,7 +685,7 @@ Conservative request estimates per platform:
     cycles/day that is roughly 1,500-17,000 requests/day depending on
     novelty, with a hard ceiling of 36,000/day (25 x 1,440).
 -   Upwork: one listing page and up to 15 detail targets per run. One new
-    card per 120s cycle is about 700 cards/day, but only cards posted in the last two minutes are eligible; detail fetches are cached
+    card per 120s cycle is about 700 cards/day, but only cards posted in the last ten minutes are eligible; detail fetches are cached
     per URL and pause on a block streak, so the real rate is lower. Each
     request has bounded retries/profile fallbacks, but Upwork does not use
     the shared engine's hard per-cycle request counter.
@@ -1779,11 +1787,12 @@ classification / guard can select it
    is incremental catch-up, not a full-history guarantee. Discovery keeps
    only listings newer than the 2-day freshness cutoff. Durable project
    identity and the pending queue are the real completeness protection.
--  Upwork scans one recency-sorted page per 120s cycle, keeps only the newest card posted within two minutes, and
+-  Upwork scans one recency-sorted page per 120s cycle, keeps only the newest card posted within ten minutes, and
    enriches up to 15 snapshot details per run; it has no historical
    catch-up cursor.
--  Freelancer reads one inline-description card per 360s cycle and keeps no
-   historical catch-up cursor (`MAX_CATCHUP_PAGES=0`).
+-  Freelancer ranks a 10-card inline-description pool per 360s cycle, emits
+   only the newest card within ten minutes, and keeps no historical catch-up
+   cursor (`MAX_CATCHUP_PAGES=0`).
 -  Telegram recovery caps at 2,000 messages per pass; a CAPPED pass
    is not proof of catch-up.
 -  Neonize processes history batches delivered by `HistorySyncEv`, but it
