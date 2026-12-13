@@ -372,6 +372,23 @@ classification and notification logic.
     not hardcoded; add every Telegram ID, WhatsApp JID, or future channel as
     `chat_id=source_id` entries in `.env`. Unmapped chats use the generic
     `whatsapp_telegram_channels` source ID.
+-   **RTJobs sector channels (Telegram):** 25 aggregator channels post
+    link cards that mix LinkedIn, Wuzzuf, Indeed, Naukrigulf and other
+    origins. These channels are deliberately NOT listed in
+    `CHANNEL_SOURCE_ROUTES` (a per-chat route cannot split origins within
+    one channel). Instead the job link, which is hidden behind the `View`
+    text as a Telegram `MessageEntityTextUrl`, decides the marketplace per
+    message: `linkedin`/`wuzzuf` are ingested, every other origin is
+    skipped. A skipped post is still confirmed so the per-channel watermark
+    advances. Ingested posts keep the numeric chat id as their internal
+    identity (`Identity Source`) while their `Source` label is the resolved
+    marketplace. Each post carries only a title and company, so the
+    LinkedIn/Wuzzuf detail page is fetched inline (bounded by
+    `RTJOBS_DETAIL_CONCURRENCY` and `RTJOBS_DETAIL_TIMEOUT_SECONDS`) before
+    classification and the page parser reuse is identical to the direct
+    scrapers. A blocked or timed-out page holds the message for retry
+    (watermark stays put) up to `RTJOBS_DETAIL_MAX_ATTEMPTS`; after that it
+    is processed title-only rather than fabricating a description.
 
 ### Configuration
 
@@ -1633,13 +1650,29 @@ JOB_SOURCE_<ID>_POLL_INTERVAL          per-source cadence
 ENABLED_WORKERS                        which workers to run
 TARGET_CHANNEL_IDS                     Telegram channels to ingest
 CHANNEL_SOURCE_ROUTES                  chat_id=source_id routing
+RTJOBS_DETAIL_MAX_ATTEMPTS             RTJobs detail retries before title-only
+RTJOBS_DETAIL_TIMEOUT_SECONDS          per-detail-page fetch ceiling
+RTJOBS_DETAIL_CONCURRENCY              concurrent RTJobs detail fetches
 NOTIFICATION_GUARD_ENABLED             guard on/off
 URL_SHORTENER_FAILURE_MODE             fail_open / fail_closed
 DATABASE_URL / REDIS_URL               backing services
 ```
 
-Current Telegram channels (`TARGET_CHANNEL_IDS`):
-`-1001335768304,-1002142292720,-1001994689105`.
+Current Telegram channels (`TARGET_CHANNEL_IDS`) are the 25 RTJobs sector
+channels plus the Nafezly channel and the two Mostaql channels (28 total).
+The Mostaql/Nafezly channels are mapped through `CHANNEL_SOURCE_ROUTES`;
+the RTJobs channels are not (their marketplace is resolved per message from
+the hidden job link):
+
+``` text
+-1003988370005,-1004425820060,-1004346024868,-1003928516745,
+-1004430427793,-1004481901060,-1004376760849,-1003975819582,
+-1003824971244,-1004291496143,-1004337731566,-1003904330679,
+-1004492020685,-1003970695918,-1004276664107,-1003956530492,
+-1004479897972,-1004356431831,-1003622178672,-1003796556210,
+-1004331636603,-1003300129767,-1004482524685,-1004422066122,
+-1004292712854,-1001335768304,-1002142292720,-1001994689105
+```
 
 ------------------------------------------------------------------------
 

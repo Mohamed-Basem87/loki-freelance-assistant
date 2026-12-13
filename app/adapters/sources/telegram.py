@@ -71,6 +71,7 @@ from telethon import TelegramClient, events, errors as _errors, utils
 from app.wiring.dependencies import logger, state
 from app.services.message_processor import process_message
 from app.domain.source_ids import CHANNELS_SOURCE_ID
+from app.domain.telegram_links import apply_rtjobs_routing, looks_like_rtjobs
 from app.ports import JobSource
 from app.infra.timeouts import call_with_timeout, iter_with_timeout
 from app.infra.heartbeat import (
@@ -1322,7 +1323,12 @@ class TelegramChannelJobSource(JobSource):
         text = message.raw_text or ""
         source = message.chat.title if getattr(message, "chat", None) else str(channel)
         route = self.channel_routes.get(str(identity_source).strip().lower())
-        parser_source = route or source
+        # RTJobs channels mix LinkedIn/Wuzzuf/other origins in one chat, so
+        # the origin is resolved per message from the hidden link. Detect
+        # the post template as well so a renamed channel still uses the
+        # RTJobs parser; a per-chat route (when configured) still wins.
+        is_rtjobs = looks_like_rtjobs(source, text)
+        parser_source = route or ("RTJobs" if is_rtjobs else source)
         job = self.parser.parse(parser_source, text)
         job["job_id"] = str(message.id)
         # identity_source is the canonical channel identity resolved by
@@ -1331,7 +1337,12 @@ class TelegramChannelJobSource(JobSource):
         # downstream is always confirmed against the right channel.
         job["identity_source"] = identity_source
         job["source"] = route or CHANNELS_SOURCE_ID
-        if not job.get("url") and getattr(message, "buttons", None):
+        if is_rtjobs:
+            # The job link lives only in a hidden MessageEntityTextUrl on
+            # "View"; this sets job["url"], the marketplace source, and
+            # job["skip"] for origins we do not ingest.
+            apply_rtjobs_routing(job, getattr(message, "entities", None))
+        if not is_rtjobs and not job.get("url") and getattr(message, "buttons", None):
             for row in message.buttons:
                 for button in row:
                     url = getattr(button, "url", None) or getattr(

@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 from collections.abc import Callable
 from . import common
-from . import mostaql, nafezly, generic
+from . import mostaql, nafezly, rtjobs, generic
 
 
 @dataclass(frozen=True)
@@ -40,6 +40,10 @@ class ParserRegistry:
 
 def default_parser_registry() -> ParserRegistry:
     return ParserRegistry((
+        # RTJobs channels are titled e.g. "RTJobs - AI & Data"; the
+        # template also lets message_processor force this parser for a
+        # renamed channel.
+        ParserAdapter("rtjobs", ("rtjobs", "rt jobs"), rtjobs.parse),
         ParserAdapter("nafezly", ("nafezly", "نفذلي"), nafezly.parse),
         ParserAdapter("mostaql", ("mostaql", "مستقل"), mostaql.parse),
     ))

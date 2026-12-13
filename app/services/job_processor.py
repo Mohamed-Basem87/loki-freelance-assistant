@@ -12,6 +12,7 @@ from app.wiring.dependencies import logger, state, dedup, stream_publisher, reso
 from app.infra.heartbeat import STATE_RUNNING, sleep_with_beats
 from app.infra.runtime_config import RUNTIME
 from app.infra.timeouts import call_with_timeout
+from app.services.job_detail_enrichment import enrich_job_detail
 
 
 class ClassificationPendingError(RuntimeError):
@@ -75,11 +76,33 @@ def _make_job_uuid(source: str, job_id: str) -> str:
 
 
 def _extract_project_id(url: str):
-    """Extract a numeric project ID from a freelance platform URL."""
+    """Extract a stable cross-source project ID from a job URL.
+
+    The Mostaql/Nafezly numeric ``/project/<id>`` shape is kept unchanged
+    so already-claimed IDs stay stable. LinkedIn and Wuzzuf get a
+    platform-prefixed key: this makes a direct marketplace scrape and the
+    same job re-shared through an RTJobs Telegram post dedupe against each
+    other, while a LinkedIn job id can never collide with a numeric
+    project id from another platform.
+    """
     if not url:
         return None
 
-    match = re.search(r"/project/(\d+)(?:[/?#\-\s]|$)", url)
+    value = str(url).strip()
+
+    linkedin = re.search(r"/jobs/view/(\d+)", value)
+    if linkedin:
+        return f"linkedin:{linkedin.group(1)}"
+
+    wuzzuf = re.search(r"wuzzuf\.net/jobs/p/([^/?#]+)", value, re.IGNORECASE)
+    if wuzzuf:
+        from urllib.parse import unquote
+
+        slug = unquote(wuzzuf.group(1)).strip().casefold()
+        if slug:
+            return f"wuzzuf:{slug}"
+
+    match = re.search(r"/project/(\d+)(?:[/?#\-\s]|$)", value)
     return match.group(1) if match else None
 
 
@@ -550,7 +573,25 @@ async def process_job(job: dict, job_id: str, identity_source: str = None):
         )
         return
 
+    # RTJobs posts carry only a title/company and a hidden marketplace
+    # link -- no description. Enrich from the allow-listed detail page
+    # BEFORE classification so the filter, LLM and notification all see a
+    # real description. This sits after the existing-row/legacy fast paths
+    # (a resumed durable row already stored its description) and before
+    # the durable row is created, so a held page never leaves a partial
+    # row behind. On a blocked/timed-out page enrich_job_detail() raises
+    # DetailEnrichmentPendingError (the message is retried); after the
+    # attempt cap it returns the job title-only rather than fabricating a
+    # description.
+    if job.get("enrich_detail") and not existing_incomplete:
+        await enrich_job_detail(
+            job,
+            identity_source=identity_source,
+            job_id=job_id,
+        )
+
     filter_text = f"{job['title']}\n{job['description']}"
+
     # Deterministic profiling is CPU-heavy (thousands of regex passes over the
     # text) and would freeze the shared event loop -- and with it heartbeats
     # and the healthcheck -- for seconds to minutes on large descriptions. Run

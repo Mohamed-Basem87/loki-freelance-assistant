@@ -63,22 +63,35 @@ class SourceWorker(Worker):
             try:
                 jobs = await self.source.poll()
                 for job in jobs:
+                    if job.get("skip"):
+                        # A message the source deliberately does not ingest
+                        # (e.g. an RTJobs post from an unsupported origin).
+                        # Confirm it so the contiguous watermark advances;
+                        # otherwise one skipped post would stall the whole
+                        # channel forever.
+                        await self.source.mark_seen(job)
+                        continue
                     beat_task = asyncio.create_task(self._beat_during_processing())
                     try:
                         await self._call(self.process_job, job, self.source)
                         await self.source.mark_seen(job)
                     except Exception as exc:
                         from app.services.job_processor import ClassificationPendingError
-                        if isinstance(exc, ClassificationPendingError):
-                            # Expected control-flow from process_job (P3-B):
-                            # the job is durably pending/claimed on another
-                            # path, so this worker neither owns the retry nor
-                            # failed. Do NOT mark it seen (that would falsely
-                            # retire a still-pending job) and do NOT record
-                            # it as a worker error (any underlying LLM
-                            # failure was already audited where it happened,
-                            # in app.services.job_processor). The durable pending row
-                            # stays reachable by the retry sweeps.
+                        from app.services.job_detail_enrichment import DetailEnrichmentPendingError
+                        if isinstance(exc, (ClassificationPendingError, DetailEnrichmentPendingError)):
+                            # Expected control-flow from process_job:
+                            # * ClassificationPendingError (P3-B): the job
+                            #   is durably pending/claimed on another path.
+                            # * DetailEnrichmentPendingError: an RTJobs
+                            #   detail page must be retried before the job
+                            #   can be processed.
+                            # Neither owns the retry here and neither is a
+                            # worker failure. Do NOT mark it seen (that
+                            # would falsely retire a still-retryable
+                            # message) and do NOT record it as a worker
+                            # error (any underlying failure is audited
+                            # where it happened). The next poll/watcher
+                            # re-supplies the message.
                             continue
                         uid = job.get("uid") or job.get("job_id", "")
                         await self._logger.log_error(self.source.id, exc, uid)

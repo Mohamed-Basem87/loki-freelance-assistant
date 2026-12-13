@@ -1,7 +1,9 @@
 from app.services.job_processor import process_job, ClassificationPendingError
+from app.services.job_detail_enrichment import DetailEnrichmentPendingError
 from app.wiring.dependencies import logger
 from app.wiring.dependencies import parser
 from app.domain.source_ids import CHANNELS_SOURCE_ID
+from app.domain.telegram_links import apply_rtjobs_routing, looks_like_rtjobs
 from app.infra.config import get_channel_source_routes
 
 def parse_job(source, text): return parser.parse(source, text)
@@ -23,8 +25,25 @@ async def process_message(event):
         chat_id = getattr(event, "chat_id", None)
 
         route = get_channel_source_routes().get(str(chat_id or "").strip().lower())
-        job = parse_job(route or source, text)
+
+        # RTJobs sector channels aggregate several origins in one chat, so
+        # their per-message marketplace is decided by the hidden job link,
+        # not by CHANNEL_SOURCE_ROUTES (which is per-chat and therefore
+        # cannot split origins). Detect the template so a renamed channel
+        # still gets the RTJobs parser, then let apply_rtjobs_routing pick
+        # the allow-listed origin or mark the message skipped.
+        is_rtjobs = looks_like_rtjobs(source, text)
+        job = parse_job(route or ("RTJobs" if is_rtjobs else source), text)
         job["source"] = route or CHANNELS_SOURCE_ID
+
+        if is_rtjobs:
+            apply_rtjobs_routing(job, getattr(event, "entities", None))
+            if job.get("skip"):
+                # A non-allow-listed origin (Indeed, Naukrigulf, ...) or a
+                # post without a hidden job link. Confirming it as handled
+                # keeps the watermark contiguous so one irrelevant post can
+                # never stall the whole sector channel.
+                return True
 
         buttons = getattr(event, "buttons", None)
 
@@ -68,16 +87,20 @@ async def process_message(event):
 
         failed = True
 
-        if not isinstance(e, ClassificationPendingError):
+        if not isinstance(e, (ClassificationPendingError, DetailEnrichmentPendingError)):
             # A ClassificationPendingError is expected control-flow: the
             # job is durably parked as Pending/claimed on another path
             # (attempt another process_job() caller owns), and any
             # underlying LLM/provider failure was already audited exactly
             # where it happened (see app.services.job_processor.process_job).
-            # Recording it here as a generic "Message Processor" system
-            # error would drown the audit trail in duplicate rows for a
-            # non-crash. It still counts as "not processed" below, so
-            # callers never advance the watermark/barrier on it.
+            #
+            # A DetailEnrichmentPendingError is the RTJobs detail-fetch
+            # hold: the message must be retried, not retired, until the
+            # page is fetched or the attempt cap is reached. Neither is a
+            # crash, so recording them as generic "Message Processor"
+            # system errors would only duplicate the audit trail. Both
+            # still count as "not processed" below, so callers never
+            # advance the watermark/barrier on them.
             await logger.log_error("Message Processor", e)
 
     finally:
