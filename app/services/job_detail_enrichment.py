@@ -18,19 +18,15 @@ permanently unavailable page can never stall a sector channel forever.
 import asyncio
 import os
 import re
-from collections import OrderedDict
+import math
+from urllib.parse import urlparse
+
+from app.domain.telegram_links import classify_job_url
 
 DEFAULT_MAX_ATTEMPTS = 5
 DEFAULT_TIMEOUT_SECONDS = 25.0
 DEFAULT_CONCURRENCY = 4
 
-# Bound the in-memory attempt bookkeeping. Entries are dropped on a
-# successful fetch; a title-only fallback stays at the cap so later
-# retries do not re-fetch a page that is already known to be blocked.
-_MAX_TRACKED_JOBS = 5000
-
-# (identity_source, job_id) -> consecutive failed fetch attempts.
-_attempts = OrderedDict()
 _semaphore = None
 _semaphore_loop = None
 
@@ -45,9 +41,11 @@ def _positive_int_env(name, default):
         return default
     try:
         value = int(raw)
-    except ValueError:
-        return default
-    return value if value > 0 else default
+    except ValueError as exc:
+        raise ValueError(f"{name} must be a positive integer") from exc
+    if value <= 0:
+        raise ValueError(f"{name} must be a positive integer")
+    return value
 
 
 def _positive_float_env(name, default):
@@ -56,13 +54,26 @@ def _positive_float_env(name, default):
         return default
     try:
         value = float(raw)
-    except ValueError:
-        return default
-    return value if value > 0 else default
+    except ValueError as exc:
+        raise ValueError(f"{name} must be a finite positive number") from exc
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError(f"{name} must be a finite positive number")
+    return value
 
 
 def _max_attempts():
     return _positive_int_env("RTJOBS_DETAIL_MAX_ATTEMPTS", DEFAULT_MAX_ATTEMPTS)
+
+
+def detail_concurrency():
+    return _positive_int_env("RTJOBS_DETAIL_CONCURRENCY", DEFAULT_CONCURRENCY)
+
+
+def validate_config():
+    """Fail at composition time instead of silently masking bad RTJobs settings."""
+    _max_attempts()
+    _timeout_seconds()
+    detail_concurrency()
 
 
 def _timeout_seconds():
@@ -82,38 +93,30 @@ def _get_semaphore():
     loop = asyncio.get_running_loop()
     if _semaphore is None or _semaphore_loop is not loop:
         _semaphore = asyncio.Semaphore(
-            _positive_int_env("RTJOBS_DETAIL_CONCURRENCY", DEFAULT_CONCURRENCY)
+            detail_concurrency()
         )
         _semaphore_loop = loop
     return _semaphore
 
 
-def _job_key(identity_source, job_id):
-    return (str(identity_source), str(job_id))
-
-
-def _record_attempt(key):
-    count = _attempts.pop(key, 0) + 1
-    _attempts[key] = count
-    while len(_attempts) > _MAX_TRACKED_JOBS:
-        _attempts.popitem(last=False)
-    return count
-
-
-def _clear_attempts(key):
-    _attempts.pop(key, None)
+def _validate_detail_url(url, origin):
+    if classify_job_url(url) != origin:
+        raise ValueError(f"Refusing non-allow-listed {origin} detail URL")
+    parsed = urlparse(url)
+    if parsed.username or parsed.password:
+        raise ValueError("Refusing detail URLs containing user information")
+    return parsed.hostname.lower().rstrip(".")
 
 
 def reset_state():
-    """Drop in-memory attempt state (test/ops helper)."""
+    """Drop the loop-bound semaphore (test/ops helper)."""
     global _semaphore, _semaphore_loop
-    _attempts.clear()
     _semaphore = None
     _semaphore_loop = None
 
 
 def _linkedin_job_id(url):
-    match = re.search(r"/jobs/view/(\d+)", url or "")
+    match = re.search(r"/jobs/view/(?:[^/?#]*-)?(\d+)(?:/|$)", url or "")
     return match.group(1) if match else ""
 
 
@@ -125,7 +128,12 @@ async def _fetch_linkedin_detail(job, url):
     detail_job["JobID"] = _linkedin_job_id(url)
 
     async with linkedin_session() as session:
-        return await fetch_linkedin_detail(detail_job, session, _get_semaphore())
+        return await fetch_linkedin_detail(
+            detail_job,
+            session,
+            _get_semaphore(),
+            allowed_redirect_hosts=("linkedin.com",),
+        )
 
 
 async def _fetch_wuzzuf_detail(job, url):
@@ -142,9 +150,14 @@ async def _fetch_wuzzuf_detail(job, url):
         timeout=HTTP_TIMEOUT,
         retries=HTTP_RETRIES,
         retry_delay=HTTP_RETRY_DELAY,
-        follow_redirects="safe",
+        follow_redirects=False,
     ) as session:
-        return await fetch_wuzzuf_detail(detail_job, session, _get_semaphore())
+        return await fetch_wuzzuf_detail(
+            detail_job,
+            session,
+            _get_semaphore(),
+            allowed_redirect_hosts=("wuzzuf.net",),
+        )
 
 
 async def _fetch_detail_page(job, url, origin):
@@ -164,7 +177,7 @@ def _description_from(parsed):
     return str(parsed.get("Description") or "").strip()
 
 
-async def enrich_job_detail(job, *, identity_source, job_id):
+async def enrich_job_detail(job, *, identity_source, job_id, attempt_store):
     """Fill ``job["description"]`` from the RTJobs hidden link's page.
 
     Returns the job on success or after the attempt cap. Raises
@@ -176,8 +189,17 @@ async def enrich_job_detail(job, *, identity_source, job_id):
     origin = str(job.get("source") or "").strip().lower()
     if origin not in ("linkedin", "wuzzuf") or not url:
         return job
+    _validate_detail_url(url, origin)
 
-    key = _job_key(identity_source, job_id)
+    max_attempts = _max_attempts()
+    prior_attempts = await attempt_store.get_rtjobs_detail_attempt(identity_source, job_id)
+    if prior_attempts >= max_attempts:
+        print(
+            f"[RTJOBS] Detail page already failed {prior_attempts} time(s); "
+            f"processing title-only: {url}"
+        )
+        return job
+
     error = ""
     parsed = None
 
@@ -193,7 +215,7 @@ async def enrich_job_detail(job, *, identity_source, job_id):
 
     description = _description_from(parsed)
     if description:
-        _clear_attempts(key)
+        await attempt_store.clear_rtjobs_detail_attempt(identity_source, job_id)
         job["description"] = description
         title = str(job.get("title") or parsed.get("Title") or "").strip()
         job["raw_text"] = f"{title}\n\n{description}" if title else description
@@ -201,8 +223,7 @@ async def enrich_job_detail(job, *, identity_source, job_id):
             job["company"] = parsed["Company"]
         return job
 
-    attempts = _record_attempt(key)
-    max_attempts = _max_attempts()
+    attempts = await attempt_store.increment_rtjobs_detail_attempt(identity_source, job_id)
     if attempts < max_attempts:
         detail = f" ({error})" if error else ""
         raise DetailEnrichmentPendingError(

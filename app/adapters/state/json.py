@@ -15,3 +15,12 @@ class JsonStateStore(StateStore):
 
     async def async_set_last_message_id(self, channel_id, message_id):
         return await self._state.async_set_last_message_id(channel_id, message_id)
+
+    async def increment_rtjobs_detail_attempt(self, identity_source, job_id):
+        return await self._state.async_increment_rtjobs_detail_attempt(identity_source, job_id)
+
+    async def get_rtjobs_detail_attempt(self, identity_source, job_id):
+        return await self._state.async_get_rtjobs_detail_attempt(identity_source, job_id)
+
+    async def clear_rtjobs_detail_attempt(self, identity_source, job_id):
+        return await self._state.async_clear_rtjobs_detail_attempt(identity_source, job_id)

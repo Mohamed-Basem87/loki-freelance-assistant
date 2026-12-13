@@ -33,13 +33,13 @@ def _line_starts_with(line, prefix):
 
 
 def _is_hidden_text_link(entity):
-    """True only for Telegram's ``MessageEntityTextUrl`` entity type.
+    """Identify hidden URL entities by their URL target, without SDK coupling.
 
-    Matching on the class name keeps this module free of a telethon
-    import while still ignoring ``MessageEntityUrl``, which is the
-    entity Telethon uses for auto-linked company domains.
+    Telethon's auto-linked ``MessageEntityUrl`` has no ``url`` target;
+    ``MessageEntityTextUrl`` does. Duck typing also tolerates Telethon
+    subclasses and test/application wrappers without importing the SDK here.
     """
-    return type(entity).__name__ == "MessageEntityTextUrl"
+    return isinstance(getattr(entity, "url", None), str) and bool(entity.url.strip())
 
 
 def extract_hidden_job_url(entities):
@@ -73,9 +73,14 @@ def classify_job_url(url):
         return None
     try:
         parsed = urlparse(str(url).strip())
+        port = parsed.port
     except ValueError:
         return None
     if parsed.scheme.lower() not in ("http", "https"):
+        return None
+    if parsed.username or parsed.password:
+        return None
+    if port is not None and port != (443 if parsed.scheme.lower() == "https" else 80):
         return None
     host = (parsed.hostname or "").lower().rstrip(".")
     if host == "linkedin.com" or host.endswith(".linkedin.com"):
@@ -130,4 +135,7 @@ def apply_rtjobs_routing(job, entities=None):
     else:
         job["skip"] = True
         job["enrich_detail"] = False
+        job["skip_reason"] = (
+            "missing hidden job link" if not url else "unsupported origin"
+        )
     return job

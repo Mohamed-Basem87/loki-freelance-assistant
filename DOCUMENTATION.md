@@ -1674,6 +1674,12 @@ the hidden job link):
 -1004292712854,-1001335768304,-1002142292720,-1001994689105
 ```
 
+The deployment workflow intentionally leaves the server's `.env` untouched.
+Before deploying a change to Telegram channel coverage, update the server's
+`TARGET_CHANNEL_IDS` and `CHANNEL_SOURCE_ROUTES` manually to match this list.
+Telegram startup now fails if ingestion is enabled without any target channel;
+invalid `RTJOBS_DETAIL_*` values also fail during composition.
+
 ------------------------------------------------------------------------
 
 # 19. Testing

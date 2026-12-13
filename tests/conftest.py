@@ -101,6 +101,9 @@ class _StubJobRepository:
     async def get_job(self, *a, **kw):
         return None
 
+    async def find_marketplace_job_uuid(self, *a, **kw):
+        return None
+
     async def create_job_if_absent(self, *a, **kw):
         return True
 

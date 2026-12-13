@@ -181,6 +181,23 @@ def test_marketplace_legacy_uuid_is_recognized_as_a_duplicate(pipeline):
     assert set(repo.rows) == {legacy_uuid}
 
 
+def test_rtjobs_share_recognizes_preexisting_direct_marketplace_row(pipeline):
+    repo, _ = pipeline
+    old_url = "https://linkedin.com/jobs/view/senior-engineer-acme-4123456789"
+    share_url = "https://www.linkedin.com/jobs/view/senior-engineer-acme-4123456789/"
+    old_uuid = jp._make_job_uuid("linkedin", old_url)
+    _seed_legacy_row(repo, old_uuid, old_url, "linkedin", "Existing LinkedIn job")
+    repo.rows[old_uuid]["URL"] = old_url
+
+    _run(
+        _job("linkedin", url=share_url),
+        "telegram-message-77",
+        "-100999777",
+    )
+
+    assert set(repo.rows) == {old_uuid}
+
+
 def test_genuinely_new_job_is_processed_and_logged_under_the_canonical_uuid(
     pipeline,
 ):

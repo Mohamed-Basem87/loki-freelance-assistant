@@ -383,6 +383,7 @@ class PostgresRepository(JobRepository):
     def save(self, *a, **kw): return self.run(self._sync_save, *a, **kw)
     def has_job(self, *a, **kw): return self.run(self._sync_has_job, *a, **kw)
     def get_job(self, *a, **kw): return self.run(self._sync_get_job, *a, **kw)
+    def find_marketplace_job_uuid(self, *a, **kw): return self.run(self._sync_find_marketplace_job_uuid, *a, **kw)
     def create_job_if_absent(self, *a, **kw): return self.run(self._sync_create_job_if_absent, *a, **kw)
     def update_job(self, *a, **kw): return self.run(self._sync_update_job, *a, **kw)
     def claim_pending_classification(self, *a, **kw): return self.run(self._sync_claim_pending_classification, *a, **kw)
@@ -463,6 +464,24 @@ class PostgresRepository(JobRepository):
                 {"job_uuid": job_uuid},
             ).mappings().fetchone()
         return dict(row) if row is not None else None
+
+    def _sync_find_marketplace_job_uuid(self, source, urls):
+        candidates = list(dict.fromkeys(str(url) for url in urls if url))
+        if not candidates:
+            return None
+        placeholders = ", ".join(f":url_{index}" for index in range(len(candidates)))
+        params = {"source": str(source).lower()}
+        params.update({f"url_{index}": url for index, url in enumerate(candidates)})
+        with self._engine.connect() as conn:
+            row = conn.execute(
+                text(
+                    'SELECT "Job UUID" FROM jobs '
+                    'WHERE lower("Source") = :source '
+                    f'AND "URL" IN ({placeholders}) LIMIT 1'
+                ),
+                params,
+            ).fetchone()
+        return str(row[0]) if row is not None else None
 
     def _sync_create_job_if_absent(self, *, legacy_job_uuid=None, save=False, **kwargs):
         """Insert-or-report-duplicate, safe under real concurrent writers.

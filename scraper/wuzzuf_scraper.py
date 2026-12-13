@@ -3,7 +3,7 @@ import asyncio
 import json
 import re
 from math import ceil
-from urllib.parse import quote
+from urllib.parse import quote, urljoin, urlparse
 
 from scrapling.fetchers import FetcherSession
 
@@ -803,13 +803,44 @@ def parse_wuzzuf_detail(
     return job
 
 
-async def _request_detail(session, url):
-    return await session.get(url)
+async def _request_detail(session, url, allowed_redirect_hosts=None):
+    current_url = url
+    for _ in range(6):
+        response = await session.get(current_url, follow_redirects=False)
+        if response.status not in (301, 302, 303, 307, 308):
+            return response
+        location = (getattr(response, "headers", {}) or {}).get("Location")
+        if not location:
+            return response
+        target = urljoin(current_url, location)
+        target_parts = urlparse(target)
+        host = (target_parts.hostname or "").lower().rstrip(".")
+        try:
+            port = target_parts.port
+        except ValueError:
+            port = -1
+        if (
+            target_parts.scheme.lower() not in ("http", "https")
+            or target_parts.username
+            or target_parts.password
+            or port not in (None, 80 if target_parts.scheme.lower() == "http" else 443)
+            or allowed_redirect_hosts is None
+            or not any(
+                host == allowed or host.endswith("." + allowed)
+                for allowed in allowed_redirect_hosts
+            )
+        ):
+            raise ValueError("Wuzzuf detail redirect left the allow-listed host")
+        current_url = target
+    raise ValueError("Too many Wuzzuf detail redirects")
 
 
-async def fetch_wuzzuf_detail(job, session, semaphore):
+async def fetch_wuzzuf_detail(job, session, semaphore, allowed_redirect_hosts=None):
+    async def request(session, url):
+        return await _request_detail(session, url, allowed_redirect_hosts)
+
     response, error = await fetch_detail_with_backoff(
-        session, job["Link"], "Wuzzuf", semaphore, _request_detail
+        session, job["Link"], "Wuzzuf", semaphore, request
     )
     if response is None:
         job["DetailError"] = error or "Unknown detail error"

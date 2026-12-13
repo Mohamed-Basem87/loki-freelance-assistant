@@ -1337,7 +1337,7 @@ class TelegramChannelJobSource(JobSource):
         # downstream is always confirmed against the right channel.
         job["identity_source"] = identity_source
         job["source"] = route or CHANNELS_SOURCE_ID
-        if is_rtjobs:
+        if is_rtjobs and not route:
             # The job link lives only in a hidden MessageEntityTextUrl on
             # "View"; this sets job["url"], the marketplace source, and
             # job["skip"] for origins we do not ingest.

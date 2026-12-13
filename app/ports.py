@@ -55,6 +55,9 @@ class StateStore(ABC):
     async def get_last_message_id(self, channel_id): raise NotImplementedError
     @abstractmethod
     async def async_set_last_message_id(self, channel_id, message_id): raise NotImplementedError
+    async def increment_rtjobs_detail_attempt(self, identity_source, job_id): raise NotImplementedError
+    async def get_rtjobs_detail_attempt(self, identity_source, job_id): raise NotImplementedError
+    async def clear_rtjobs_detail_attempt(self, identity_source, job_id): raise NotImplementedError
 
 class DedupStore(ABC):
     @abstractmethod
@@ -80,7 +83,7 @@ class JobRepository(ABC):
     # jobs."Category ID" has a FK to it), `notification_guard`, and the
     # append-only `gemini`/`errors` logs.
     _METHODS = (
-        "initialize", "save", "get_job", "create_job_if_absent", "update_job",
+        "initialize", "save", "get_job", "find_marketplace_job_uuid", "create_job_if_absent", "update_job",
         "has_job", "log_error", "log_gemini",
         "log_notification_guard", "get_latest_guard_decision", "get_latest_guard_decision_with_category",
         "get_incomplete_notification_jobs", "get_incomplete_classification_jobs",
@@ -93,6 +96,7 @@ class JobRepository(ABC):
     def initialize(self): raise NotImplementedError
     def save(self): raise NotImplementedError
     def get_job(self, job_uuid): raise NotImplementedError
+    def find_marketplace_job_uuid(self, source, urls): raise NotImplementedError
     def create_job_if_absent(self, **kwargs): raise NotImplementedError
     def update_job(self, job_uuid, **kwargs): raise NotImplementedError
     def has_job(self, job_uuid): raise NotImplementedError

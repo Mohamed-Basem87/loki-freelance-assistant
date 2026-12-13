@@ -101,6 +101,14 @@ class MemRepository:
         row = self.rows.get(job_uuid)
         return dict(row) if row is not None else None
 
+    async def find_marketplace_job_uuid(self, source, urls):
+        await self._roll()
+        url_set = set(urls)
+        for job_uuid, row in self.rows.items():
+            if str(row.get("Source", "")).lower() == str(source).lower() and row.get("URL") in url_set:
+                return job_uuid
+        return None
+
     async def create_job_if_absent(self, **kwargs):
         await self._roll()
         job_uuid = kwargs["job_uuid"]

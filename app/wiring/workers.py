@@ -201,10 +201,17 @@ def default_registry(runtime=None):
             continue
         source = build_source(cfg.id, **(cfg.settings or {}))
         _logger = runtime.repository if runtime is not None else None
+        parallelism = 1
+        if cfg.id.lower() == "telegram_channels":
+            from app.services.job_detail_enrichment import detail_concurrency
+            parallelism = detail_concurrency()
         registry.register(
             cfg.id,
-            lambda source=source, interval=cfg.poll_interval, logger=_logger:
-            SourceWorker(source, _process_source_job, interval, logger=logger).run(),
+            lambda source=source, interval=cfg.poll_interval, logger=_logger, parallelism=parallelism:
+            SourceWorker(
+                source, _process_source_job, interval, logger=logger,
+                parallelism=parallelism,
+            ).run(),
         )
         if hasattr(source, "aclose"):
             registry.register_shutdown(source.aclose)

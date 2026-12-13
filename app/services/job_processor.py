@@ -4,6 +4,7 @@ import time
 import uuid
 import weakref
 from datetime import datetime, timezone
+from urllib.parse import quote, unquote, urlparse
 
 from app.domain.categories.registry import get_category, arbitration_only_categories
 from app.domain.classification import classify_and_select
@@ -90,14 +91,23 @@ def _extract_project_id(url: str):
 
     value = str(url).strip()
 
-    linkedin = re.search(r"/jobs/view/(\d+)", value)
+    try:
+        parsed = urlparse(value)
+    except ValueError:
+        parsed = urlparse("")
+    host = (parsed.hostname or "").lower().rstrip(".")
+    if host == "linkedin.com" or host.endswith(".linkedin.com"):
+        linkedin = re.search(r"/jobs/view/(?:[^/?#]*-)?(\d+)(?:/|$)", parsed.path)
+    else:
+        linkedin = None
     if linkedin:
         return f"linkedin:{linkedin.group(1)}"
 
-    wuzzuf = re.search(r"wuzzuf\.net/jobs/p/([^/?#]+)", value, re.IGNORECASE)
+    if host == "wuzzuf.net" or host.endswith(".wuzzuf.net"):
+        wuzzuf = re.search(r"/jobs/p/([^/?#]+)", parsed.path, re.IGNORECASE)
+    else:
+        wuzzuf = None
     if wuzzuf:
-        from urllib.parse import unquote
-
         slug = unquote(wuzzuf.group(1)).strip().casefold()
         if slug:
             return f"wuzzuf:{slug}"
@@ -573,6 +583,51 @@ async def process_job(job: dict, job_id: str, identity_source: str = None):
         )
         return
 
+    # Before this RTJobs integration, direct scraper jobs used their URL as
+    # job_id and therefore derived this marketplace-scoped UUID. Recognize
+    # that historical row before creating a Telegram-identity row; this
+    # bridges old deliveries without changing the UUID contract or schema.
+    marketplace_source = str(job.get("source") or "").strip().lower()
+    marketplace_url = str(job.get("url") or "").strip()
+    if project_id and marketplace_source in {"linkedin", "wuzzuf"} and marketplace_url:
+        parsed_url = urlparse(marketplace_url)
+        path = parsed_url.path.rstrip("/")
+        canonical_url = f"{parsed_url.scheme}://{parsed_url.netloc}{path}"
+        hosts = (
+            {"www.linkedin.com", "linkedin.com"}
+            if marketplace_source == "linkedin"
+            else {"www.wuzzuf.net", "wuzzuf.net"}
+        )
+        candidates = {marketplace_url, canonical_url}
+        for host in hosts:
+            candidates.add(f"https://{host}{path}")
+            candidates.add(f"https://{host}{path.lower()}")
+        if marketplace_source == "linkedin":
+            linkedin_id = project_id.partition(":")[2]
+            candidates.update({
+                f"https://www.linkedin.com/jobs/view/{linkedin_id}",
+                f"https://www.linkedin.com/jobs/view/{linkedin_id}/",
+            })
+        else:
+            slug = project_id.partition(":")[2]
+            encoded_slug = quote(slug, safe="-._~")
+            candidates.update({
+                f"https://wuzzuf.net/jobs/p/{slug}",
+                f"https://www.wuzzuf.net/jobs/p/{slug}",
+                f"https://wuzzuf.net/jobs/p/{encoded_slug}",
+                f"https://www.wuzzuf.net/jobs/p/{encoded_slug}",
+            })
+        marketplace_legacy_uuid = await logger.find_marketplace_job_uuid(
+            marketplace_source, candidates
+        )
+        if marketplace_legacy_uuid:
+            await dedup.claim_cross_source_project(project_id, marketplace_legacy_uuid)
+            print(
+                f"[DEDUP] Recognized RTJobs share {job_id!r} via its "
+                "pre-existing marketplace URL identity -- skipping duplicate."
+            )
+            return
+
     # RTJobs posts carry only a title/company and a hidden marketplace
     # link -- no description. Enrich from the allow-listed detail page
     # BEFORE classification so the filter, LLM and notification all see a
@@ -588,6 +643,7 @@ async def process_job(job: dict, job_id: str, identity_source: str = None):
             job,
             identity_source=identity_source,
             job_id=job_id,
+            attempt_store=state,
         )
 
     filter_text = f"{job['title']}\n{job['description']}"
@@ -689,6 +745,9 @@ async def process_job(job: dict, job_id: str, identity_source: str = None):
                 elif existing.get("Final Decision"):
                     return
             return
+
+        if job.get("enrich_detail"):
+            await state.clear_rtjobs_detail_attempt(identity_source, job_id)
 
     # Claim the canonical project ID after the durable job row has
     # been created. The claim itself is atomic inside StateManager's

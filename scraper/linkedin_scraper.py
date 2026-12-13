@@ -1,7 +1,7 @@
 """LinkedIn guest-search and detail scraper."""
 import asyncio
 import re
-from urllib.parse import quote
+from urllib.parse import quote, urljoin, urlparse
 
 from scrapling.parser import Selector
 from curl_cffi.requests import AsyncSession as CurlCffiAsyncSession
@@ -87,6 +87,7 @@ async def linkedin_get(
     url,
     retries=0,
     retry_delay=0.5,
+    allowed_redirect_hosts=None,
 ):
     """
     Shared adapter for LinkedIn search + detail requests, used by
@@ -102,12 +103,48 @@ async def linkedin_get(
 
         try:
 
-            raw = await session.get(
-                url,
-                impersonate="chrome",
-                timeout=HTTP_TIMEOUT,
-                allow_redirects=True,
-            )
+            if allowed_redirect_hosts is None:
+                raw = await session.get(
+                    url,
+                    impersonate="chrome",
+                    timeout=HTTP_TIMEOUT,
+                    allow_redirects=True,
+                )
+            else:
+                current_url = url
+                for _ in range(6):
+                    raw = await session.get(
+                        current_url,
+                        impersonate="chrome",
+                        timeout=HTTP_TIMEOUT,
+                        allow_redirects=False,
+                    )
+                    if raw.status_code not in (301, 302, 303, 307, 308):
+                        break
+                    location = (getattr(raw, "headers", {}) or {}).get("Location")
+                    if not location:
+                        break
+                    target = urljoin(current_url, location)
+                    target_parts = urlparse(target)
+                    host = (target_parts.hostname or "").lower().rstrip(".")
+                    try:
+                        port = target_parts.port
+                    except ValueError:
+                        port = -1
+                    if (
+                        target_parts.scheme.lower() not in ("http", "https")
+                        or target_parts.username
+                        or target_parts.password
+                        or port not in (None, 80 if target_parts.scheme.lower() == "http" else 443)
+                        or not any(
+                        host == allowed or host.endswith("." + allowed)
+                        for allowed in allowed_redirect_hosts
+                        )
+                    ):
+                        raise ValueError("LinkedIn detail redirect left the allow-listed host")
+                    current_url = target
+                else:
+                    raise ValueError("Too many LinkedIn detail redirects")
 
             return _LinkedInResponse(
                 raw
@@ -792,20 +829,25 @@ def parse_linkedin_detail(
     return job
 
 
-async def _request_detail(session, url):
-    return await linkedin_get(session, url)
+async def _request_detail(session, url, allowed_redirect_hosts=None):
+    return await linkedin_get(
+        session, url, allowed_redirect_hosts=allowed_redirect_hosts
+    )
 
 
-async def fetch_linkedin_detail(job, session, semaphore):
+async def fetch_linkedin_detail(job, session, semaphore, allowed_redirect_hosts=None):
     job_id = job.get("JobID") or extract_linkedin_job_id(job.get("Link", ""))
     if not job_id:
         job["DetailError"] = "Could not determine LinkedIn job ID"
         job["Description"] = ""
         return job
     job["JobID"] = job_id
+    async def request(session, url):
+        return await _request_detail(session, url, allowed_redirect_hosts)
+
     response, error = await fetch_detail_with_backoff(
         session, linkedin_detail_url(job_id), "LinkedIn", semaphore,
-        _request_detail, pacing=LINKEDIN_DETAIL_PACING,
+        request, pacing=LINKEDIN_DETAIL_PACING,
     )
     if response is None:
         job["DetailError"] = error or "Unknown detail error"

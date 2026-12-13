@@ -42,6 +42,8 @@ _CROSS_SOURCE_SEEN_KEY = "_cross_source_seen"
 # app.services.job_processor remains the strong guarantee even after this window
 # expires.
 _CROSS_SOURCE_TTL_SECONDS = 30 * 24 * 60 * 60
+_RTJOBS_DETAIL_ATTEMPTS_KEY = "_rtjobs_detail_attempts"
+_RTJOBS_DETAIL_ATTEMPTS_TTL_SECONDS = 90 * 24 * 60 * 60
 
 _EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="state-persist")
 _EXECUTOR_POISONED = False
@@ -215,6 +217,55 @@ class StateManager:
 
     async def async_set_last_message_id(self, channel_id, message_id):
         await self.run(self.set_last_message_id, channel_id, message_id)
+
+    def increment_rtjobs_detail_attempt(self, identity_source, job_id):
+        """Persist a retry count for a held RTJobs message."""
+        now = time.time()
+        records = self.data.setdefault(_RTJOBS_DETAIL_ATTEMPTS_KEY, {})
+        if not isinstance(records, dict):
+            records = {}
+            self.data[_RTJOBS_DETAIL_ATTEMPTS_KEY] = records
+        cutoff = now - _RTJOBS_DETAIL_ATTEMPTS_TTL_SECONDS
+        for key, record in list(records.items()):
+            try:
+                updated_at = float(record.get("updated_at", 0) or 0)
+            except (AttributeError, TypeError, ValueError):
+                updated_at = 0
+            if updated_at < cutoff:
+                records.pop(key, None)
+        key = f"{identity_source}\x1f{job_id}"
+        record = records.get(key, {})
+        count = int(record.get("count", 0) or 0) + 1
+        records[key] = {"count": count, "updated_at": now}
+        self.save()
+        return count
+
+    def clear_rtjobs_detail_attempt(self, identity_source, job_id):
+        records = self.data.get(_RTJOBS_DETAIL_ATTEMPTS_KEY, {})
+        if isinstance(records, dict):
+            key = f"{identity_source}\x1f{job_id}"
+            if key in records:
+                records.pop(key, None)
+                self.save()
+
+    def get_rtjobs_detail_attempt(self, identity_source, job_id):
+        records = self.data.get(_RTJOBS_DETAIL_ATTEMPTS_KEY, {})
+        if not isinstance(records, dict):
+            return 0
+        record = records.get(f"{identity_source}\x1f{job_id}", {})
+        try:
+            return int(record.get("count", 0) or 0)
+        except (AttributeError, TypeError, ValueError):
+            return 0
+
+    async def async_increment_rtjobs_detail_attempt(self, identity_source, job_id):
+        return await self.run(self.increment_rtjobs_detail_attempt, identity_source, job_id)
+
+    async def async_clear_rtjobs_detail_attempt(self, identity_source, job_id):
+        await self.run(self.clear_rtjobs_detail_attempt, identity_source, job_id)
+
+    async def async_get_rtjobs_detail_attempt(self, identity_source, job_id):
+        return await self.run(self.get_rtjobs_detail_attempt, identity_source, job_id)
 
     # ------------------------------------------------------------
     # Cross-source dedup.

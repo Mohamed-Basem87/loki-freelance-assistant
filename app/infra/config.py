@@ -99,6 +99,26 @@ def get_channel_source_routes():
         routes[chat_id] = source_id
     return routes
 
+
+# RTJobs coverage is part of the deployment contract, not an optional
+# discovery set. Composition validates this list so an old server .env
+# cannot silently start the new image with only the legacy channels.
+RTJOBS_CHANNEL_IDS = frozenset({
+    -1003988370005, -1004425820060, -1004346024868, -1003928516745,
+    -1004430427793, -1004481901060, -1004376760849, -1003975819582,
+    -1003824971244, -1004291496143, -1004337731566, -1003904330679,
+    -1004492020685, -1003970695918, -1004276664107, -1003956530492,
+    -1004479897972, -1004356431831, -1003622178672, -1003796556210,
+    -1004331636603, -1003300129767, -1004482524685, -1004422066122,
+    -1004292712854,
+})
+EXPECTED_TELEGRAM_CHANNEL_COUNT = 28
+REQUIRED_CHANNEL_SOURCE_ROUTES = {
+    "-1001335768304": "nafezly",
+    "-1002142292720": "mostaql",
+    "-1001994689105": "mostaql",
+}
+
 # Backward-compatible values when configured; absent values stay None until an
 # adapter is selected and asks for them.
 API_ID = int(os.getenv("API_ID")) if os.getenv("API_ID", "").strip().isdigit() else None

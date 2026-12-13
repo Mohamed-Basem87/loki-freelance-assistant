@@ -36,13 +36,17 @@ async def process_message(event):
         job = parse_job(route or ("RTJobs" if is_rtjobs else source), text)
         job["source"] = route or CHANNELS_SOURCE_ID
 
-        if is_rtjobs:
+        if is_rtjobs and not route:
             apply_rtjobs_routing(job, getattr(event, "entities", None))
             if job.get("skip"):
                 # A non-allow-listed origin (Indeed, Naukrigulf, ...) or a
                 # post without a hidden job link. Confirming it as handled
                 # keeps the watermark contiguous so one irrelevant post can
                 # never stall the whole sector channel.
+                print(
+                    f"[RTJOBS] Skipped message {getattr(event, 'id', '')} "
+                    f"from {chat_id}: {job.get('skip_reason', 'unsupported origin')}"
+                )
                 return True
 
         buttons = getattr(event, "buttons", None)

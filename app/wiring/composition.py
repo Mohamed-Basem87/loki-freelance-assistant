@@ -43,6 +43,9 @@ from app.adapters.sources.scraper_file import (
 )
 from app.infra.config import (
     TARGET_CHANNELS,
+    RTJOBS_CHANNEL_IDS,
+    EXPECTED_TELEGRAM_CHANNEL_COUNT,
+    REQUIRED_CHANNEL_SOURCE_ROUTES,
     get_api_id,
     get_api_hash,
     get_phone_number,
@@ -145,6 +148,44 @@ def _resolve_scraper_file_path(configured_path, platform):
 
 
 def compose():
+    telegram_channels_enabled = "telegram" in RUNTIME.enabled_workers or any(
+        cfg.enabled
+        and cfg.id.lower() == "telegram_channels"
+        and cfg.id in RUNTIME.enabled_workers
+        for cfg in JOB_SOURCES
+    )
+    if telegram_channels_enabled:
+        if not TARGET_CHANNELS:
+            raise RuntimeError(
+                "TARGET_CHANNEL_IDS must contain at least one channel when "
+                "Telegram ingestion is enabled."
+            )
+        missing_rtjobs = RTJOBS_CHANNEL_IDS - TARGET_CHANNELS
+        if missing_rtjobs or len(TARGET_CHANNELS) != EXPECTED_TELEGRAM_CHANNEL_COUNT:
+            missing = ",".join(str(channel) for channel in sorted(missing_rtjobs))
+            raise RuntimeError(
+                "TARGET_CHANNEL_IDS must contain the 25 RTJobs channels and "
+                f"exactly {EXPECTED_TELEGRAM_CHANNEL_COUNT} Telegram channels total; "
+                f"missing RTJobs IDs: {missing or 'none'}; configured count: "
+                f"{len(TARGET_CHANNELS)}. Update the server .env before deploying."
+            )
+        configured_routes = get_channel_source_routes()
+        missing_routes = {
+            chat_id: source_id
+            for chat_id, source_id in REQUIRED_CHANNEL_SOURCE_ROUTES.items()
+            if configured_routes.get(chat_id) != source_id
+        }
+        rtjobs_routes = RTJOBS_CHANNEL_IDS & {
+            int(chat_id) for chat_id in configured_routes if chat_id.lstrip("-").isdigit()
+        }
+        if missing_routes or rtjobs_routes:
+            raise RuntimeError(
+                "CHANNEL_SOURCE_ROUTES must retain the Nafezly/Mostaql routes "
+                "and must not contain RTJobs channels."
+            )
+        from app.services.job_detail_enrichment import validate_config
+        validate_config()
+
     database_url = os.getenv("DATABASE_URL")
     if not database_url:
         raise RuntimeError("Missing required environment variable: DATABASE_URL")
