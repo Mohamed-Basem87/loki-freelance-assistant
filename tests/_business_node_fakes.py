@@ -121,7 +121,9 @@ class MemRepository:
                 if re.search(pattern, path, re.IGNORECASE):
                     return job_uuid
             elif project_prefix == "wuzzuf":
-                match = re.search(r"/jobs/p/([^/?#]+)", path, re.IGNORECASE)
+                match = re.search(
+                    r"/(?:jobs/p|internship)/([^/?#]+)", path, re.IGNORECASE
+                )
                 if match and unquote(match.group(1)).casefold() == project_value.casefold():
                     return job_uuid
         return None

@@ -471,8 +471,8 @@ class PostgresRepository(JobRepository):
         """Build a parameter value matching equivalent marketplace URL forms.
 
         LinkedIn's numeric job ID is stable across slugged and bare share URLs.
-        Wuzzuf's slug is case-insensitive in our project identity and may be
-        either literal or percent-encoded in the stored URL.
+        Wuzzuf job and internship slugs are case-insensitive in our project
+        identity and may be literal or percent-encoded in the stored URL.
         """
         source = str(source or "").lower()
         prefix, separator, value = str(project_id or "").partition(":")
@@ -495,7 +495,7 @@ class PostgresRepository(JobRepository):
                 component.append(f"(?:{literal}|{re.escape(encoded)})")
             component_patterns.append("".join(component))
         return (
-            r"/jobs/p/(?:"
+            r"/(?:jobs/p|internship)/(?:"
             + "|".join(component_patterns)
             + r")(?:[/?#]|$)"
         )

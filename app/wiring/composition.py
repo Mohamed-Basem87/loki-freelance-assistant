@@ -175,13 +175,21 @@ def compose():
             for chat_id, source_id in REQUIRED_CHANNEL_SOURCE_ROUTES.items()
             if configured_routes.get(chat_id) != source_id
         }
+        missing_target_routes = {
+            int(chat_id)
+            for chat_id in REQUIRED_CHANNEL_SOURCE_ROUTES
+            if int(chat_id) not in TARGET_CHANNELS
+        }
         rtjobs_routes = RTJOBS_CHANNEL_IDS & {
             int(chat_id) for chat_id in configured_routes if chat_id.lstrip("-").isdigit()
         }
-        if missing_routes or rtjobs_routes:
+        if missing_routes or missing_target_routes or rtjobs_routes:
             raise RuntimeError(
                 "CHANNEL_SOURCE_ROUTES must retain the Nafezly/Mostaql routes "
-                "and must not contain RTJobs channels."
+                "and must not contain RTJobs channels; all required route "
+                "channels must also be in TARGET_CHANNEL_IDS. "
+                f"Missing target route channels: "
+                f"{','.join(str(channel) for channel in sorted(missing_target_routes)) or 'none'}."
             )
         from app.services.job_detail_enrichment import validate_config
         validate_config()

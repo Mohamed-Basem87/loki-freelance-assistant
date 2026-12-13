@@ -105,7 +105,9 @@ def _extract_project_id(url: str):
         return f"linkedin:{linkedin.group(1)}"
 
     if http_url and (host == "wuzzuf.net" or host.endswith(".wuzzuf.net")):
-        wuzzuf = re.search(r"/jobs/p/([^/?#]+)", parsed.path, re.IGNORECASE)
+        wuzzuf = re.search(
+            r"/(?:jobs/p|internship)/([^/?#]+)", parsed.path, re.IGNORECASE
+        )
     else:
         wuzzuf = None
     if wuzzuf:
