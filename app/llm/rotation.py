@@ -24,7 +24,14 @@ from app.llm import rate_limit_tracker
 import time
 
 
-def run_with_rotation(provider_label, candidates, mark_unknown_as_permanent=True, deadline=None):
+def run_with_rotation(
+    provider_label,
+    candidates,
+    mark_unknown_as_permanent=True,
+    deadline=None,
+    permanent_failure=None,
+    retry_all_cooled=True,
+):
     """Try each candidate in order until one succeeds.
 
     provider_label: a short display name for log lines, e.g. "Gemini",
@@ -89,6 +96,8 @@ def run_with_rotation(provider_label, candidates, mark_unknown_as_permanent=True
     )
 
     available_ids = set(rate_limit_tracker.filter_available(all_ids))
+    if all_ids and not any_available and not retry_all_cooled:
+        available_ids.clear()
 
     skipped = len(all_ids) - len(available_ids)
     if skipped:
@@ -187,7 +196,9 @@ def run_with_rotation(provider_label, candidates, mark_unknown_as_permanent=True
                     f"unavailable): {e}"
                 )
 
-            elif mark_unknown_as_permanent:
+            elif mark_unknown_as_permanent or (
+                permanent_failure is not None and permanent_failure(e)
+            ):
                 rate_limit_tracker.mark_permanently_broken(candidate_id)
                 print(
                     f"{provider_label} {display_label} failed: {e}\n"

@@ -49,6 +49,38 @@ def test_gemini_client_is_constructed_with_http_layer_timeout(monkeypatch):
     )
 
 
+def test_decision_guard_builds_each_client_with_beta_api_and_http_timeout(monkeypatch):
+    from app.notification_guard import decision
+    from app.notification_guard import config as guard_config
+
+    captured = []
+    class _FakeRetryOptions:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+    class _FakeHttpOptions:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+    class _FakeClient:
+        def __init__(self, *, api_key, http_options):
+            captured.append((api_key, http_options.kwargs))
+
+    monkeypatch.setattr(decision, "CLIENTS", None)
+    monkeypatch.setattr(guard_config, "GEMINI_DECISION_GUARD_API_KEYS", ["a", "b"])
+    monkeypatch.setattr(decision.genai, "Client", _FakeClient)
+    monkeypatch.setattr(
+        decision.genai, "types", type("Types", (), {
+            "HttpOptions": _FakeHttpOptions,
+            "HttpRetryOptions": _FakeRetryOptions,
+        })()
+    )
+    clients = decision._clients()
+    assert len(clients) == 2
+    assert [item[0] for item in captured] == ["a", "b"]
+    assert all(item[1]["api_version"] == "v1beta" for item in captured)
+    assert all(item[1]["timeout"] == int(float(RUNTIME.http_timeout_seconds) * 1000) for item in captured)
+    assert all(item[1]["retry_options"].kwargs == {"attempts": 1} for item in captured)
+
+
 def test_groq_client_is_constructed_with_sdk_timeout(monkeypatch):
     from app.llm import groq
 
@@ -123,6 +155,28 @@ def test_guard_groq_client_is_constructed_with_sdk_timeout(monkeypatch):
     assert captured["timeout"] == expected, (
         "the Notification Guard's Groq SDK must also get the bounded timeout"
     )
+
+
+def test_guard_groq_clients_initialize_once_under_concurrency(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    import time
+    from app.notification_guard import groq as guard_groq
+
+    built = []
+    class _FakeGroq:
+        def __init__(self, *, api_key, timeout):
+            time.sleep(0.01)
+            built.append(api_key)
+        def close(self):
+            pass
+
+    monkeypatch.setattr(guard_groq, "CLIENTS", [])
+    monkeypatch.setattr(guard_groq, "NOTIFICATION_GUARD_API_KEYS", ["a", "b"])
+    monkeypatch.setattr(guard_groq, "Groq", _FakeGroq)
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        clients = list(pool.map(lambda _: guard_groq._clients(), range(16)))
+    assert len(built) == 2
+    assert all(result is clients[0] for result in clients)
 
 
 def test_live_event_get_chat_is_bounded_by_the_external_call_timeout(monkeypatch):

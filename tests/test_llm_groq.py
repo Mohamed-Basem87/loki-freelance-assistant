@@ -300,7 +300,7 @@ def test_groq_single_key_keeps_legacy_candidate_ids(monkeypatch):
 def test_groq_api_keys_are_comma_separated(monkeypatch):
     from app.infra import config as infra_config
 
-    monkeypatch.setenv("GROQ_API_KEY", " key1, key2 ,, key3 ")
+    monkeypatch.setenv("GROQ_API_KEY", " key1, key2 ,, key1, key3 ")
     assert infra_config.get_groq_api_keys() == ["key1", "key2", "key3"]
     # Backward-compatible single-key accessor.
     assert infra_config.get_groq_api_key() == "key1"

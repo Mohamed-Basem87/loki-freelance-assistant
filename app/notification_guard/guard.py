@@ -77,6 +77,19 @@ def get_guard_providers():
     return _GUARD_PROVIDERS
 
 
+def _deadline_for_provider(provider_id, next_provider_id, deadline):
+    """Reserve one HTTP-timeout window for Groq after Decision 1."""
+    if deadline is None or provider_id.strip().lower() != "gemini-decision":
+        return deadline
+    if next_provider_id is None or next_provider_id.strip().lower() != "groq":
+        return deadline
+    reserve = min(
+        float(RUNTIME.http_timeout_seconds),
+        max(0.0, (deadline - time.monotonic()) / 2),
+    )
+    return deadline - reserve
+
+
 def _bound_guard_input(title: str, description: str, system_prompt: str = ""):
     """Cap the title/description that reach any guard provider, sized to
     sit just below Groq's per-minute token budget.
@@ -142,7 +155,9 @@ def _evaluate_guard(title: str, description: str, system_prompt: str, deadline=N
             # (e.g. missing provider deps/credentials) must fall through to
             # the next provider, not abort the whole chain.
             provider = factory()
-            allowed = provider.evaluate(title, description, system_prompt, deadline=deadline)
+            next_id = providers[index + 1][0] if index + 1 < len(providers) else None
+            provider_deadline = _deadline_for_provider(provider_id, next_id, deadline)
+            allowed = provider.evaluate(title, description, system_prompt, deadline=provider_deadline)
             return allowed, provider.id, provider.model
         except Exception as e:
             print(f"{provider_id.capitalize()} guard failed: {e}")
@@ -184,8 +199,10 @@ def _evaluate_guard_with_category(
             # (e.g. missing provider deps/credentials) must fall through to
             # the next provider, not abort the whole chain.
             provider = factory()
+            next_id = providers[index + 1][0] if index + 1 < len(providers) else None
+            provider_deadline = _deadline_for_provider(provider_id, next_id, deadline)
             allowed, resolved_category_id = provider.evaluate_with_category(
-                title, description, system_prompt, original_category_id, deadline=deadline
+                title, description, system_prompt, original_category_id, deadline=provider_deadline
             )
             return (
                 allowed,
@@ -214,9 +231,14 @@ def _build_combined_system_prompt(
     arbitration_category_id: str | None = None,
 ) -> str:
     if arbitration_category_id is None:
-        profiles = arbitration_only_categories()
-        if not profiles:
-            raise ValueError("No arbitration-only category is registered")
+        profiles = [
+            profile for profile in arbitration_only_categories()
+            if profile.arbitration_role == "primary"
+        ]
+        if len(profiles) != 1:
+            raise ValueError(
+                "Exactly one primary arbitration-only category must be registered"
+            )
         arbitration_category_id = profiles[0].id
     """
     Combine the original category's guard prompt with full_stack's
@@ -434,6 +456,8 @@ class NotificationGuard:
             primary_arbitration_profiles = [p for p in arbitration_profiles if p.arbitration_role == "primary"]
             if not primary_arbitration_profiles:
                 raise ValueError("No primary arbitration-only category is registered (arbitration_role='primary')")
+            if len(primary_arbitration_profiles) != 1:
+                raise ValueError("Exactly one primary arbitration-only category must be registered")
             full_stack_profile = primary_arbitration_profiles[0]
 
             original_module = importlib.import_module(profile.guard_prompt_module)

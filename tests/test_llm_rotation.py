@@ -78,6 +78,25 @@ def test_run_with_rotation_still_attempts_candidates_when_all_in_cooldown(capsys
     assert "expected back" in captured
 
 
+def test_run_with_rotation_can_skip_when_all_candidates_are_cooled():
+    tracker.clear()
+    tracker.mark_permanently_broken("decision-a")
+    tracker.mark_permanently_broken("decision-b")
+    calls = []
+    try:
+        rotation.run_with_rotation(
+            "decision",
+            [("decision-a", "A", lambda: calls.append("a")),
+             ("decision-b", "B", lambda: calls.append("b"))],
+            mark_unknown_as_permanent=False,
+            retry_all_cooled=False,
+        )
+        raise AssertionError("Expected cooled candidates to be skipped")
+    except RuntimeError as exc:
+        assert "No decision candidates" in str(exc)
+    assert calls == []
+
+
 def test_run_with_rotation_reports_earliest_cooldown_expiry_when_all_cooled(capsys):
     """The informational log line must report how long until the
     earliest cooling candidate is expected back (a rough local

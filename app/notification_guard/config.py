@@ -17,6 +17,20 @@ load_dotenv(BASE_DIR / ".env")
 _ENABLED_VALUES = {"1", "true", "yes", "on"}
 
 
+def _int_env(name: str, default: str) -> int:
+    try:
+        return int(os.getenv(name, default))
+    except ValueError as exc:
+        raise ValueError(f"{name} must be an integer; got {os.getenv(name)!r}") from exc
+
+
+def _float_env(name: str, default: str) -> float:
+    try:
+        return float(os.getenv(name, default))
+    except ValueError as exc:
+        raise ValueError(f"{name} must be numeric; got {os.getenv(name)!r}") from exc
+
+
 NOTIFICATION_GUARD_ENABLED = (
     os.getenv(
         "NOTIFICATION_GUARD_ENABLED",
@@ -33,6 +47,7 @@ NOTIFICATION_GUARD_API_KEYS = [
     for key in os.getenv("GROQ_NOTIFICATION_GUARD_API_KEY", "").split(",")
     if key.strip()
 ]
+NOTIFICATION_GUARD_API_KEYS = list(dict.fromkeys(NOTIFICATION_GUARD_API_KEYS))
 
 
 # Guard model order is deployment configuration, not orchestration code.
@@ -40,14 +55,13 @@ NOTIFICATION_GUARD_MODELS = tuple(
     x.strip() for x in os.getenv("GROQ_NOTIFICATION_GUARD_MODELS", os.getenv("GROQ_MODELS", "")).split(",") if x.strip()
 )
 
-NOTIFICATION_GUARD_MAX_RETRIES = int(
-    os.getenv(
-        "GROQ_NOTIFICATION_GUARD_MAX_RETRIES",
-        "2",
-    )
-)
+NOTIFICATION_GUARD_MAX_RETRIES = _int_env("GROQ_NOTIFICATION_GUARD_MAX_RETRIES", "2")
 
-NOTIFICATION_GUARD_PROVIDERS = tuple(x.strip() for x in os.getenv("NOTIFICATION_GUARD_PROVIDERS", "groq").split(",") if x.strip())
+NOTIFICATION_GUARD_PROVIDERS = tuple(dict.fromkeys(
+    x.strip().lower()
+    for x in os.getenv("NOTIFICATION_GUARD_PROVIDERS", "groq").split(",")
+    if x.strip()
+))
 
 
 # Gemini Decision 1 guard provider. Dedicated keys are optional: when this
@@ -57,21 +71,20 @@ GEMINI_DECISION_GUARD_API_KEYS = [
     for key in os.getenv("GEMINI_DECISION_GUARD_API_KEYS", "").split(",")
     if key.strip()
 ]
+GEMINI_DECISION_GUARD_API_KEYS = list(dict.fromkeys(GEMINI_DECISION_GUARD_API_KEYS))
 
 GEMINI_DECISION_GUARD_MODEL = (
     os.getenv("GEMINI_DECISION_GUARD_MODEL", "gemini-decision-1").strip()
     or "gemini-decision-1"
 )
 
-GEMINI_DECISION_GUARD_MAX_RETRIES = int(
-    os.getenv("GEMINI_DECISION_GUARD_MAX_RETRIES", "2")
-)
+GEMINI_DECISION_GUARD_MAX_RETRIES = _int_env("GEMINI_DECISION_GUARD_MAX_RETRIES", "2")
 
 # 0 disables the threshold (argmax for the category answer). When > 0, a
 # full_stack win below this calibrated confidence keeps the job under its
 # original category while still delivering it.
-GEMINI_DECISION_GUARD_FULL_STACK_MIN_CONFIDENCE = float(
-    os.getenv("GEMINI_DECISION_GUARD_FULL_STACK_MIN_CONFIDENCE", "0")
+GEMINI_DECISION_GUARD_FULL_STACK_MIN_CONFIDENCE = _float_env(
+    "GEMINI_DECISION_GUARD_FULL_STACK_MIN_CONFIDENCE", "0"
 )
 
 
@@ -96,40 +109,17 @@ GEMINI_DECISION_GUARD_FULL_STACK_MIN_CONFIDENCE = float(
 # floored at GUARD_MIN_TEXT_CHARS and capped at MAX_GUARD_TEXT_CHARS.
 # GUARD_ESTIMATED_TOKENS_PER_CHAR is a measured ~0.27-0.28 (verified
 # against Groq's reported "Requested" token counts for these messages).
-MAX_GUARD_TOTAL_TOKENS = int(
-    os.getenv(
-        "MAX_GUARD_TOTAL_TOKENS",
-        "6800",
-    )
+MAX_GUARD_TOTAL_TOKENS = _int_env("MAX_GUARD_TOTAL_TOKENS", "6800")
+
+GUARD_ESTIMATED_TOKENS_PER_CHAR = _float_env(
+    "GUARD_ESTIMATED_TOKENS_PER_CHAR", "0.28"
 )
 
-GUARD_ESTIMATED_TOKENS_PER_CHAR = float(
-    os.getenv(
-        "GUARD_ESTIMATED_TOKENS_PER_CHAR",
-        "0.28",
-    )
-)
+MAX_GUARD_TEXT_CHARS = _int_env("MAX_GUARD_TEXT_CHARS", "8000")
 
-MAX_GUARD_TEXT_CHARS = int(
-    os.getenv(
-        "MAX_GUARD_TEXT_CHARS",
-        "8000",
-    )
-)
+MAX_GUARD_TITLE_CHARS = _int_env("MAX_GUARD_TITLE_CHARS", "1000")
 
-MAX_GUARD_TITLE_CHARS = int(
-    os.getenv(
-        "MAX_GUARD_TITLE_CHARS",
-        "1000",
-    )
-)
-
-GUARD_MIN_TEXT_CHARS = int(
-    os.getenv(
-        "GUARD_MIN_TEXT_CHARS",
-        "800",
-    )
-)
+GUARD_MIN_TEXT_CHARS = _int_env("GUARD_MIN_TEXT_CHARS", "800")
 
 
 def validate():
@@ -156,7 +146,10 @@ def validate():
             if not NOTIFICATION_GUARD_MODELS:
                 raise ValueError("NOTIFICATION_GUARD_ENABLED=true with the groq provider requires GROQ_NOTIFICATION_GUARD_MODELS or GROQ_MODELS")
         if "gemini-decision" in providers:
-            if not GEMINI_DECISION_GUARD_API_KEYS and not os.getenv("GEMINI_API_KEYS", "").strip():
+            has_main_gemini_keys = any(
+                key.strip() for key in os.getenv("GEMINI_API_KEYS", "").split(",")
+            )
+            if not GEMINI_DECISION_GUARD_API_KEYS and not has_main_gemini_keys:
                 raise ValueError(
                     "NOTIFICATION_GUARD_ENABLED=true with the gemini-decision provider requires "
                     "GEMINI_DECISION_GUARD_API_KEYS or GEMINI_API_KEYS"

@@ -1,5 +1,6 @@
 from groq import Groq
 from tenacity import retry, retry_if_exception, stop_after_attempt, wait_fixed
+import threading
 
 from app.infra.config import get_groq_api_keys
 from app.infra.runtime_config import LLM_PROVIDERS, RUNTIME
@@ -20,6 +21,7 @@ _HTTP_TIMEOUT_SECONDS = float(RUNTIME.http_timeout_seconds)
 
 CLIENT = None
 CLIENTS = None
+_CLIENTS_LOCK = threading.Lock()
 
 def _clients():
     """One Groq client per configured key, in GROQ_API_KEY order.
@@ -34,14 +36,24 @@ def _clients():
     if CLIENT is not None:
         return [CLIENT]
     if CLIENTS is None:
-        CLIENTS = [
-            Groq(
-                api_key=key,
-                timeout=_HTTP_TIMEOUT_SECONDS,
-            )
-            for key in get_groq_api_keys()
-        ]
+        with _CLIENTS_LOCK:
+            if CLIENTS is None:
+                CLIENTS = [
+                    Groq(
+                        api_key=key,
+                        timeout=_HTTP_TIMEOUT_SECONDS,
+                    )
+                    for key in get_groq_api_keys()
+                ]
     return CLIENTS
+
+
+def close_clients():
+    global CLIENTS
+    with _CLIENTS_LOCK:
+        clients, CLIENTS = CLIENTS or [], None
+    for client in clients:
+        client.close()
 
 def _client():
     """First configured client, kept for backward compatibility."""

@@ -405,11 +405,22 @@ def compose():
         # PostgresRepository.dispose().
         repository.dispose()
 
+    def _shutdown_llm_clients():
+        from app.llm import gemini, groq
+        from app.notification_guard import decision, groq as guard_groq
+        for close_clients in (
+            gemini.close_clients,
+            groq.close_clients,
+            decision.close_clients,
+            guard_groq.close_clients,
+        ):
+            close_clients()
+
     return Runtime(
         repository, state, dedup, stream_publisher,
         parser_registry, guard,
         http_transport=http_transport,
-        shutdown_hooks=(_shutdown_db_engine, _shutdown_state),
+        shutdown_hooks=(_shutdown_db_engine, _shutdown_state, _shutdown_llm_clients),
         telegram_source=telegram_source,
         neonize_source=neonize_source,
     )

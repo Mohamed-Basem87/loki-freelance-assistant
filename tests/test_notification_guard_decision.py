@@ -6,6 +6,7 @@ then original/full_stack), the safety-block behavior, and the shared
 rotation/config wiring.
 """
 
+import os
 import pytest
 
 from app.llm import rate_limit_tracker
@@ -127,6 +128,11 @@ def test_evaluate_with_category_asks_for_original_and_full_stack():
     }
 
 
+def test_delivery_category_question_rejects_invalid_option_ids():
+    with pytest.raises(ValueError, match="Invalid Decisions API category option ID"):
+        decision_module._delivery_category_question("data_analysis\n", "full_stack")
+
+
 def test_original_full_stack_category_skips_the_two_way_question():
     client = _FakeClient(_response(should_notify="notify"))
     result = _provider(client).evaluate_with_category(
@@ -199,8 +205,9 @@ def test_safety_block_short_circuits_the_provider_chain(monkeypatch):
             return True, "data_analysis"
 
     secondary = _Secondary()
+    from google.genai.errors import ClientError
     primary = _provider(
-        _FakeClient(RuntimeError("safety: blocked by content policy"))
+        _FakeClient(ClientError(400, {"error": {"code": "safety"}}))
     )
     monkeypatch.setattr(
         guard_module,
@@ -218,6 +225,29 @@ def test_safety_block_short_circuits_the_provider_chain(monkeypatch):
     assert provider_id == "gemini-decision"
     assert model == "gemini-decision-1"
     assert secondary.calls == 0
+
+
+def test_decision_failure_falls_through_to_groq_provider(monkeypatch):
+    class _GroqFallback(provider_module.GuardProvider):
+        id = "groq"
+        model = "fallback-model"
+
+        def evaluate(self, *args, **kwargs):
+            return True
+
+        def evaluate_with_category(self, *args, **kwargs):
+            return True, "data_analysis"
+
+    primary = _provider(_FakeClient(RuntimeError("temporary outage")))
+    fallback = _GroqFallback()
+    monkeypatch.setattr(
+        guard_module,
+        "_GUARD_PROVIDERS",
+        [("gemini-decision", lambda: primary), ("groq", lambda: fallback)],
+    )
+    assert guard_module._evaluate_guard("t", "d", "policy") == (
+        True, "groq", "fallback-model"
+    )
 
 
 def test_rotates_to_the_next_key_on_failure():
@@ -242,6 +272,116 @@ def test_missing_answers_raises_through_rotation():
     with pytest.raises(RuntimeError) as exc_info:
         _provider(client).evaluate("t", "d", "policy")
     assert "missing answer" in str(exc_info.value)
+
+
+@pytest.mark.parametrize("category_answer", [None, "unknown-category"])
+def test_valid_notify_with_invalid_category_keeps_original(category_answer):
+    payload = {"should_notify": {"choice": "notify", "confidence": 0.9}}
+    if category_answer is not None:
+        payload["delivery_category"] = {
+            "choice": category_answer,
+            "confidence": 0.9,
+        }
+    result = _provider(_FakeClient({"answers": payload})).evaluate_with_category(
+        "t", "d", "policy", "data_analysis"
+    )
+    assert result == (True, "data_analysis")
+
+
+def test_response_level_safety_feedback_suppresses_without_chain_fallback(monkeypatch):
+    class Feedback:
+        block_reason = "PROHIBITED_CONTENT"
+
+    class Response:
+        prompt_feedback = Feedback()
+        answers = {}
+
+    secondary = type("Secondary", (), {"calls": 0})()
+    def secondary_factory():
+        secondary.calls += 1
+        raise AssertionError("safety suppression must short-circuit")
+
+    monkeypatch.setattr(
+        guard_module,
+        "_GUARD_PROVIDERS",
+        [("gemini-decision", lambda: _provider(_FakeClient(Response()))),
+         ("secondary", secondary_factory)],
+    )
+    allowed, provider_id, _ = guard_module._evaluate_guard("t", "d", "policy")
+    assert (allowed, provider_id, secondary.calls) == (False, "gemini-decision", 0)
+
+
+def test_safety_detection_uses_structured_error_code_and_avoids_prose_match():
+    from google.genai.errors import ClientError
+
+    class DecisionsApiError(RuntimeError):
+        body = '{"error":{"code":"safety","message":"blocked"}}'
+
+    assert decision_module._is_safety_block(
+        ClientError(400, {"error": {"code": "prohibited_content"}})
+    )
+    assert not decision_module._is_safety_block(RuntimeError("safety timeout"))
+    assert decision_module._is_safety_block(DecisionsApiError("HTTP 400"))
+
+
+def test_permanent_client_error_is_classified_for_cooldown():
+    from google.genai.errors import ClientError
+
+    assert decision_module._is_permanent_client_error(
+        ClientError(400, {"error": {"message": "invalid model"}})
+    )
+    assert not decision_module._is_permanent_client_error(
+        ClientError(429, {"error": {"message": "rate limit"}})
+    )
+    assert decision_module._is_permanent_client_error(
+        type("SdkError", (), {"status_code": 400})()
+    )
+
+
+def test_decision_request_timeout_tracks_remaining_deadline(monkeypatch):
+    captured = {}
+    class Decisions:
+        def create(self, **kwargs):
+            captured.update(kwargs)
+            return "ok"
+
+    client = type("Client", (), {"decisions": Decisions()})()
+    deadline = __import__("time").monotonic() + 10
+    assert decision_module._generate_decision(client, "m", "i", {}, deadline) == "ok"
+    assert 0 < captured["timeout"] <= 10
+
+
+def test_decision_client_construction_falls_back_to_main_gemini_keys(monkeypatch):
+    built = []
+    class HttpOptions:
+        def __init__(self, **kwargs):
+            pass
+    class HttpRetryOptions:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+    class FakeClient:
+        def __init__(self, *, api_key, http_options):
+            built.append(api_key)
+    monkeypatch.setattr(decision_module, "CLIENTS", None)
+    monkeypatch.setattr(guard_config, "GEMINI_DECISION_GUARD_API_KEYS", [])
+    monkeypatch.setattr(decision_module, "get_gemini_api_keys", lambda: ["main-1", "main-2"])
+    monkeypatch.setattr(decision_module.genai, "Client", FakeClient)
+    monkeypatch.setattr(decision_module.genai, "types", type("Types", (), {
+        "HttpOptions": HttpOptions,
+        "HttpRetryOptions": HttpRetryOptions,
+    })())
+    assert len(decision_module._clients()) == 2
+    assert built == ["main-1", "main-2"]
+
+
+def test_groq_fallback_gets_reserved_guard_budget(monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(guard_module.time, "monotonic", lambda: 100.0)
+    monkeypatch.setattr(guard_module, "RUNTIME", SimpleNamespace(http_timeout_seconds=20))
+    deadline = 160.0
+    assert guard_module._deadline_for_provider("gemini-decision", "groq", deadline) == 140.0
+    assert guard_module._deadline_for_provider("groq", None, deadline) == deadline
 
 
 def test_registry_resolves_the_decision_provider(monkeypatch):
@@ -291,6 +431,23 @@ def test_validate_rejects_decision_provider_without_any_gemini_key(monkeypatch):
         guard_config.validate()
 
 
+def test_validate_rejects_comma_only_main_gemini_keys(monkeypatch):
+    monkeypatch.setattr(guard_config, "NOTIFICATION_GUARD_ENABLED", True)
+    monkeypatch.setattr(
+        guard_config, "NOTIFICATION_GUARD_PROVIDERS", ("gemini-decision",)
+    )
+    monkeypatch.setattr(guard_config, "GEMINI_DECISION_GUARD_API_KEYS", [])
+    monkeypatch.setenv("GEMINI_API_KEYS", " , , ")
+    with pytest.raises(ValueError, match="GEMINI_DECISION_GUARD_API_KEYS or GEMINI_API_KEYS"):
+        guard_config.validate()
+
+
+def test_provider_chain_configuration_deduplicates_ids():
+    assert len(guard_config.NOTIFICATION_GUARD_PROVIDERS) == len(
+        set(guard_config.NOTIFICATION_GUARD_PROVIDERS)
+    )
+
+
 def test_validate_rejects_unknown_provider(monkeypatch):
     monkeypatch.setattr(
         guard_config, "NOTIFICATION_GUARD_PROVIDERS", ("gemini-decision", "nope")
@@ -315,3 +472,30 @@ def test_decision_provider_uses_shared_rate_limit_namespace():
     candidates = provider._candidates(lambda c, m: lambda: None)
     assert candidates[0][0] == "gemini-decision-guard-key1"
     assert rate_limit_tracker.is_available(candidates[0][0]) is True
+
+
+def test_full_stack_primary_category_must_be_unique(monkeypatch):
+    from types import SimpleNamespace
+    monkeypatch.setattr(
+        decision_module,
+        "arbitration_only_categories",
+        lambda: [
+            SimpleNamespace(id="full_stack", arbitration_role="primary"),
+            SimpleNamespace(id="another", arbitration_role="primary"),
+        ],
+    )
+    with pytest.raises(ValueError, match="Exactly one primary"):
+        decision_module._full_stack_category_id()
+
+
+@pytest.mark.skipif(
+    os.getenv("RUN_LIVE_DECISION_TESTS") != "1",
+    reason="Set RUN_LIVE_DECISION_TESTS=1 and GEMINI_API_KEYS to make a real Decisions API request.",
+)
+def test_live_decisions_api_smoke():
+    provider = GeminiDecisionNotificationGuard()
+    assert provider.evaluate(
+        "Illustration of a mobile app",
+        "Design a single app icon and onboarding screen.",
+        "Notify only for genuine mobile app design work.",
+    ) is True

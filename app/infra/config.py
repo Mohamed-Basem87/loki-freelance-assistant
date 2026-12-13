@@ -74,7 +74,7 @@ def get_neonize_session_path():
     path = os.path.expanduser(value)
     return path if os.path.isabs(path) else str(BASE_DIR / path)
 def get_gemini_api_keys():
-    values=[x.strip() for x in _require_env("GEMINI_API_KEYS").split(",") if x.strip()]
+    values=list(dict.fromkeys(x.strip() for x in _require_env("GEMINI_API_KEYS").split(",") if x.strip()))
     if not values: raise RuntimeError("GEMINI_API_KEYS is required")
     return values
 def get_groq_api_keys():
@@ -84,7 +84,7 @@ def get_groq_api_keys():
     key-by-key rotation in app.llm.groq just like GEMINI_API_KEYS does
     for the Gemini provider.
     """
-    values = [x.strip() for x in _require_env("GROQ_API_KEY").split(",") if x.strip()]
+    values = list(dict.fromkeys(x.strip() for x in _require_env("GROQ_API_KEY").split(",") if x.strip()))
     if not values:
         raise RuntimeError("GROQ_API_KEY is required")
     return values
@@ -137,7 +137,7 @@ REQUIRED_CHANNEL_SOURCE_ROUTES = {
 API_ID = int(os.getenv("API_ID")) if os.getenv("API_ID", "").strip().isdigit() else None
 API_HASH = os.getenv("API_HASH")
 PHONE_NUMBER = os.getenv("PHONE_NUMBER")
-GEMINI_API_KEYS = [x.strip() for x in os.getenv("GEMINI_API_KEYS", "").split(",") if x.strip()]
+GEMINI_API_KEYS = list(dict.fromkeys(x.strip() for x in os.getenv("GEMINI_API_KEYS", "").split(",") if x.strip()))
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 TARGET_CHANNELS = _require_channel_ids("TARGET_CHANNEL_IDS") if os.getenv("TARGET_CHANNEL_IDS") else set()
 SESSION_NAME = str(BASE_DIR / "sessions" / "telegram")

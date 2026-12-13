@@ -1,5 +1,6 @@
 import json
 import os
+import threading
 
 from groq import Groq
 
@@ -30,18 +31,29 @@ _HTTP_TIMEOUT_SECONDS = float(RUNTIME.http_timeout_seconds)
 
 
 CLIENTS = []
+_CLIENTS_LOCK = threading.Lock()
 
 def _clients():
     global CLIENTS
     if not CLIENTS:
-        CLIENTS = [
-            Groq(
-                api_key=key,
-                timeout=_HTTP_TIMEOUT_SECONDS,
-            )
-            for key in NOTIFICATION_GUARD_API_KEYS
-        ]
+        with _CLIENTS_LOCK:
+            if not CLIENTS:
+                CLIENTS = [
+                    Groq(
+                        api_key=key,
+                        timeout=_HTTP_TIMEOUT_SECONDS,
+                    )
+                    for key in NOTIFICATION_GUARD_API_KEYS
+                ]
     return CLIENTS
+
+
+def close_clients():
+    global CLIENTS
+    with _CLIENTS_LOCK:
+        clients, CLIENTS = CLIENTS, []
+    for client in clients:
+        client.close()
 
 
 @retry(

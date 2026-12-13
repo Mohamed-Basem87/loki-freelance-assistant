@@ -1253,6 +1253,11 @@ suppression: the provider returns `do_not_notify` directly and does
 on safety grounds. Other provider failures do fall through to the next
 provider in the chain.
 
+When the notify answer is valid but the optional category answer is
+missing or invalid, the job stays eligible under its original category.
+Decision 1 gets at most half of the remaining guard budget (capped at one
+SDK HTTP timeout) when Groq follows it, leaving time for the fallback.
+
 Decision 1 accepts a far larger context than Groq, but phase 1 still
 bounds guard input with `_bound_guard_input()` to Groq's per-minute
 token budget. This keeps a single job's input identical across the
@@ -1762,6 +1767,13 @@ invalid `RTJOBS_DETAIL_*` values also fail during composition.
 # 19. Testing
 
 Tests live under `tests/` and run through `scripts/test.sh`.
+Production dependency versions and artifact hashes are captured in
+`requirements.lock`; update it from `requirements.txt` with:
+
+```text
+pip-compile --generate-hashes --pip-args='--python-version 3.11' \
+  --output-file requirements.lock requirements.txt
+```
 
 ``` text
 scripts/test.sh

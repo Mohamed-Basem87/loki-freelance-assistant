@@ -1,5 +1,6 @@
 from google import genai
 from tenacity import retry, retry_if_exception, stop_after_attempt, wait_fixed
+import threading
 
 from app.infra.config import get_gemini_api_keys
 from app.infra.runtime_config import LLM_PROVIDERS, RUNTIME
@@ -39,20 +40,31 @@ _HTTP_TIMEOUT_MILLISECONDS = int(_HTTP_TIMEOUT_SECONDS * 1000)
 
 
 CLIENTS = None
+_CLIENTS_LOCK = threading.Lock()
 
 def _clients():
     global CLIENTS
     if CLIENTS is None:
-        CLIENTS = [
-            genai.Client(
-                api_key=key,
-                http_options=genai.types.HttpOptions(
-                    timeout=_HTTP_TIMEOUT_MILLISECONDS,
-                ),
-            )
-            for key in get_gemini_api_keys()
-        ]
+        with _CLIENTS_LOCK:
+            if CLIENTS is None:
+                CLIENTS = [
+                    genai.Client(
+                        api_key=key,
+                        http_options=genai.types.HttpOptions(
+                            timeout=_HTTP_TIMEOUT_MILLISECONDS,
+                        ),
+                    )
+                    for key in get_gemini_api_keys()
+                ]
     return CLIENTS
+
+
+def close_clients():
+    global CLIENTS
+    with _CLIENTS_LOCK:
+        clients, CLIENTS = CLIENTS or [], None
+    for client in clients:
+        client.close()
 
 
 @retry(

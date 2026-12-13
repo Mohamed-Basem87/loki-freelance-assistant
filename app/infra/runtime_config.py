@@ -23,11 +23,19 @@ def _env(name: str, default: str = "") -> str:
 
 
 def _int(name: str, default: int) -> int:
-    return int(_env(name, str(default)))
+    value = _env(name, str(default))
+    try:
+        return int(value)
+    except ValueError as exc:
+        raise ValueError(f"{name} must be an integer; got {value!r}") from exc
 
 
 def _float(name: str, default: float) -> float:
-    return float(_env(name, str(default)))
+    value = _env(name, str(default))
+    try:
+        return float(value)
+    except ValueError as exc:
+        raise ValueError(f"{name} must be numeric; got {value!r}") from exc
 
 
 @dataclass(frozen=True)
