@@ -1771,7 +1771,7 @@ Production dependency versions and artifact hashes are captured in
 `requirements.lock`; update it from `requirements.txt` with:
 
 ```text
-pip-compile --generate-hashes --pip-args='--python-version 3.11' \
+python -m piptools compile --generate-hashes \
   --output-file requirements.lock requirements.txt
 ```
 
