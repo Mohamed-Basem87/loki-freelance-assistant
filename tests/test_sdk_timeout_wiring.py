@@ -62,7 +62,8 @@ def test_groq_client_is_constructed_with_sdk_timeout(monkeypatch):
 
     monkeypatch.setattr(groq, "Groq", _FakeGroq)
     monkeypatch.setattr(groq, "CLIENT", None)
-    monkeypatch.setattr("app.llm.groq.get_groq_api_key", lambda: "test-key")
+    monkeypatch.setattr(groq, "CLIENTS", None)
+    monkeypatch.setattr("app.llm.groq.get_groq_api_keys", lambda: ["test-key"])
 
     client = groq._client()
     assert captured["timeout"] == expected, (
@@ -70,6 +71,35 @@ def test_groq_client_is_constructed_with_sdk_timeout(monkeypatch):
         "call can never hang the worker thread"
     )
     assert client is groq._client(), "the client must be cached, not recreated per call"
+
+
+def test_groq_builds_one_client_per_configured_key(monkeypatch):
+    from app.llm import groq
+
+    built = []
+    expected = float(RUNTIME.http_timeout_seconds)
+
+    class _FakeGroq:
+        def __init__(self, *, api_key, timeout):
+            built.append({"api_key": api_key, "timeout": timeout})
+
+    monkeypatch.setattr(groq, "Groq", _FakeGroq)
+    monkeypatch.setattr(groq, "CLIENT", None)
+    monkeypatch.setattr(groq, "CLIENTS", None)
+    monkeypatch.setattr(
+        "app.llm.groq.get_groq_api_keys", lambda: ["key-one", "key-two", "key-three"]
+    )
+
+    clients = groq._clients()
+
+    assert [entry["api_key"] for entry in built] == [
+        "key-one",
+        "key-two",
+        "key-three",
+    ], "one Groq client must be built per comma-separated GROQ_API_KEY entry"
+    assert all(entry["timeout"] == expected for entry in built)
+    assert clients is groq._clients(), "the client list must be cached"
+    assert len(clients) == 3
 
 
 def test_guard_groq_client_is_constructed_with_sdk_timeout(monkeypatch):

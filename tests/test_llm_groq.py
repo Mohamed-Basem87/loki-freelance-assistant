@@ -251,6 +251,61 @@ def test_groq_module_level_arbitration_initializes_provider_lazily(monkeypatch):
     assert groq._provider is not None
 
 
+def test_groq_rotates_across_keys_before_retrying_a_model(monkeypatch):
+    key_one = _FakeClient(
+        [RuntimeError(f"{m} down") for m in groq.GROQ_MODELS]
+    )
+    key_two = _FakeClient([_VALID_RESPONSE_JSON])
+    monkeypatch.setattr(groq, "CLIENT", None)
+    monkeypatch.setattr(groq, "CLIENTS", [key_one, key_two])
+
+    result = groq.evaluate_job(TEXT, FILTER_RESULT)
+
+    assert result["decision"] == "accept"
+    assert [c["model"] for c in key_one.completions.calls] == list(
+        groq.GROQ_MODELS
+    )
+    assert len(key_two.completions.calls) == 1
+    assert key_two.completions.calls[0]["model"] == groq.GROQ_MODELS[0]
+
+
+def test_groq_multi_key_candidate_ids_include_the_key_index(monkeypatch):
+    monkeypatch.setattr(groq, "CLIENT", None)
+    monkeypatch.setattr(groq, "CLIENTS", [object(), object()])
+
+    candidates = groq.GroqProvider()._candidates(
+        lambda client, model: lambda: None
+    )
+
+    assert [candidate_id for candidate_id, _, _ in candidates] == [
+        f"groq-key{key}-{model}"
+        for key in (1, 2)
+        for model in groq.GROQ_MODELS
+    ]
+
+
+def test_groq_single_key_keeps_legacy_candidate_ids(monkeypatch):
+    monkeypatch.setattr(groq, "CLIENT", None)
+    monkeypatch.setattr(groq, "CLIENTS", [object()])
+
+    candidates = groq.GroqProvider()._candidates(
+        lambda client, model: lambda: None
+    )
+
+    assert [candidate_id for candidate_id, _, _ in candidates] == [
+        f"groq-model-{model}" for model in groq.GROQ_MODELS
+    ]
+
+
+def test_groq_api_keys_are_comma_separated(monkeypatch):
+    from app.infra import config as infra_config
+
+    monkeypatch.setenv("GROQ_API_KEY", " key1, key2 ,, key3 ")
+    assert infra_config.get_groq_api_keys() == ["key1", "key2", "key3"]
+    # Backward-compatible single-key accessor.
+    assert infra_config.get_groq_api_key() == "key1"
+
+
 @pytest.mark.skipif(
     os.getenv("RUN_LIVE_LLM_TESTS") != "1",
     reason=(

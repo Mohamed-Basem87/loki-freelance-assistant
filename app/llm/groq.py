@@ -1,7 +1,7 @@
 from groq import Groq
 from tenacity import retry, retry_if_exception, stop_after_attempt, wait_fixed
 
-from app.infra.config import get_groq_api_key
+from app.infra.config import get_groq_api_keys
 from app.infra.runtime_config import LLM_PROVIDERS, RUNTIME
 from app.llm import rate_limit_tracker
 from app.llm.provider import LLMProvider
@@ -19,15 +19,33 @@ _HTTP_TIMEOUT_SECONDS = float(RUNTIME.http_timeout_seconds)
 
 
 CLIENT = None
+CLIENTS = None
+
+def _clients():
+    """One Groq client per configured key, in GROQ_API_KEY order.
+
+    CLIENT remains a single-client test/extension seam: when a caller
+    (or a test) sets it directly, that one client is the whole
+    candidate set, exactly as before multi-key support. Production
+    leaves it None and builds one client per key from the
+    comma-separated GROQ_API_KEY.
+    """
+    global CLIENTS
+    if CLIENT is not None:
+        return [CLIENT]
+    if CLIENTS is None:
+        CLIENTS = [
+            Groq(
+                api_key=key,
+                timeout=_HTTP_TIMEOUT_SECONDS,
+            )
+            for key in get_groq_api_keys()
+        ]
+    return CLIENTS
 
 def _client():
-    global CLIENT
-    if CLIENT is None:
-        CLIENT = Groq(
-            api_key=get_groq_api_key(),
-            timeout=_HTTP_TIMEOUT_SECONDS,
-        )
-    return CLIENT
+    """First configured client, kept for backward compatibility."""
+    return _clients()[0]
 
 GROQ_MODELS = next(p.models for p in LLM_PROVIDERS if p.provider_id == "groq")
 # Re-exported from rate_limit_tracker for backward compatibility --
@@ -51,7 +69,7 @@ def _raise_if_truncated(response):
     wait=wait_fixed(next(p.retry.wait_seconds for p in LLM_PROVIDERS if p.provider_id == "groq")),
     reraise=True,
 )
-def _generate_response(model: str, prompt: str, system_prompt: str, max_tokens: int):
+def _generate_response(client: Groq, model: str, prompt: str, system_prompt: str, max_tokens: int):
     """
     max_tokens is capped well below the point where Groq's own
     output-tokens-per-minute (OTPM) pre-flight check starts rejecting
@@ -86,7 +104,7 @@ def _generate_response(model: str, prompt: str, system_prompt: str, max_tokens: 
     the 400 variant.
     """
     try:
-        return _client().chat.completions.create(
+        return client.chat.completions.create(
             model=model,
             messages=[
                 {
@@ -117,13 +135,34 @@ class GroqProvider(LLMProvider):
 
     def _candidates(self, thunk_factory):
         """(candidate_id, display_label, thunk) triples, one per
-        configured model, in order. thunk_factory(model) must return a
-        zero-argument callable performing that model's actual
-        request + parse."""
-        return [
-            (f"groq-model-{model}", f"model: {model}", thunk_factory(model))
-            for model in GROQ_MODELS
-        ]
+        (key, model) combination, in key-major/model-minor order.
+        thunk_factory(client, model) must return a zero-argument
+        callable performing that combination's actual request + parse.
+
+        A single key keeps the historical ``groq-model-<model>``
+        candidate ids (and cooldown keys); with multiple keys the key
+        index is included so a bad key is cooled down independently of
+        the others.
+        """
+        clients = _clients()
+        single_key = len(clients) == 1
+        candidates = []
+        for key_index, client in enumerate(clients, start=1):
+            for model in GROQ_MODELS:
+                candidate_id = (
+                    f"groq-model-{model}"
+                    if single_key
+                    else f"groq-key{key_index}-{model}"
+                )
+                display_label = (
+                    f"model: {model}"
+                    if single_key
+                    else f"key #{key_index}, model: {model}"
+                )
+                candidates.append(
+                    (candidate_id, display_label, thunk_factory(client, model))
+                )
+        return candidates
 
     def evaluate_job(self, text: str, filter_result: dict, system_prompt: str = None, deadline=None) -> dict:
 
@@ -131,9 +170,9 @@ class GroqProvider(LLMProvider):
             system_prompt = GENERIC_SYSTEM_PROMPT
         prompt = build_prompt(text, filter_result)
 
-        def make_thunk(model):
+        def make_thunk(client, model):
             def thunk():
-                response = _generate_response(model, prompt, system_prompt, max_tokens=next(p.max_output_tokens for p in LLM_PROVIDERS if p.provider_id == "groq"))
+                response = _generate_response(client, model, prompt, system_prompt, max_tokens=next(p.max_output_tokens for p in LLM_PROVIDERS if p.provider_id == "groq"))
                 _raise_if_truncated(response)
                 return parse_response(response.choices[0].message.content)
             return thunk
@@ -147,9 +186,9 @@ class GroqProvider(LLMProvider):
         prompt = build_arbitration_prompt(text, candidates)
         allowed = {item["id"] for item in candidates}
 
-        def make_thunk(model):
+        def make_thunk(client, model):
             def thunk():
-                response = _generate_response(model, prompt, system_prompt, max_tokens=next(p.arbitration_max_output_tokens for p in LLM_PROVIDERS if p.provider_id == "groq"))
+                response = _generate_response(client, model, prompt, system_prompt, max_tokens=next(p.arbitration_max_output_tokens for p in LLM_PROVIDERS if p.provider_id == "groq"))
                 _raise_if_truncated(response)
                 return parse_arbitration_response(
                     response.choices[0].message.content, allowed
@@ -163,9 +202,11 @@ class GroqProvider(LLMProvider):
 # Module-level singleton + free functions, kept for backward
 # compatibility with existing callers/tests that import
 # app.llm.groq.evaluate_job / evaluate_category_arbitration directly
-# (and that monkeypatch app.llm.groq.CLIENT / GROQ_MODELS --
+# (and that monkeypatch app.llm.groq.CLIENT / CLIENTS / GROQ_MODELS --
 # GroqProvider reads these module-level globals at call time, not at
 # construction, so that monkeypatch pattern keeps working unchanged).
+# CLIENT is the historical single-client seam; CLIENTS is the multi-key
+# list built lazily from GROQ_API_KEY.
 _provider = None
 
 def _get_provider():

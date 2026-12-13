@@ -77,7 +77,20 @@ def get_gemini_api_keys():
     values=[x.strip() for x in _require_env("GEMINI_API_KEYS").split(",") if x.strip()]
     if not values: raise RuntimeError("GEMINI_API_KEYS is required")
     return values
-def get_groq_api_key(): return _require_env("GROQ_API_KEY")
+def get_groq_api_keys():
+    """All Groq keys, in order, from a comma-separated GROQ_API_KEY.
+
+    A single key keeps working unchanged; multiple keys enable
+    key-by-key rotation in app.llm.groq just like GEMINI_API_KEYS does
+    for the Gemini provider.
+    """
+    values = [x.strip() for x in _require_env("GROQ_API_KEY").split(",") if x.strip()]
+    if not values:
+        raise RuntimeError("GROQ_API_KEY is required")
+    return values
+def get_groq_api_key():
+    """Backward-compatible single key: the first configured Groq key."""
+    return get_groq_api_keys()[0]
 def get_target_channels(): return _require_channel_ids("TARGET_CHANNEL_IDS")
 
 def get_channel_source_routes():

@@ -1073,8 +1073,11 @@ groq
 ```
 
 `LLM_PROVIDERS` defines the deployment order. Each provider may hold
-multiple API keys; the rotation layer selects an available key/model and
-respects cooldowns.
+multiple API keys, supplied as a comma-separated list (`GEMINI_API_KEYS`
+for Gemini, `GROQ_API_KEY` for Groq); the rotation layer selects an
+available key/model and respects cooldowns. Keys are tried key-major,
+model-minor: every model on the first key, then every model on the next
+key, and so on.
 
 ## 10.2 Rotation and deadlines
 
@@ -1164,12 +1167,19 @@ app/notification_guard/
     integration.py  pipeline integration point
     registry.py     registered guard providers
     groq.py         Groq guard provider
+    decision.py     Gemini Decision 1 guard provider
     prompt.py       guard prompt construction
     provider.py     guard provider interface
     logger.py       guard audit logging
 ```
 
-Groq is currently the only registered guard provider.
+Registered providers are `groq` and `gemini-decision`. The active
+chain is `NOTIFICATION_GUARD_PROVIDERS`; the default is `groq`, and a
+production rollout with Decision 1 first and Groq as the fallback is
+`gemini-decision,groq`. Providers are tried in order, first success
+wins; a provider that raises (including during construction) falls
+through to the next one, and if every provider fails the guard
+fail-closes.
 
 ## 11.2 Durable decisions
 
@@ -1194,7 +1204,62 @@ change an already-made decision.
     descriptions can reach ~200K characters and an oversized Groq request
     is rejected with HTTP 413.
 
-## 11.4 Enabling the guard
+## 11.4 Provider chain and Gemini Decision 1
+
+Every provider implements the same two-method interface
+(`GuardProvider.evaluate` and `GuardProvider.evaluate_with_category`),
+so the pipeline and the persistence layer are provider-agnostic. A
+provider is selected only through `NOTIFICATION_GUARD_PROVIDERS`; the
+orchestration code in `guard.py` does not know which backend answered.
+
+`gemini-decision` is the **Gemini Decision 1** provider. It is a
+separate model family from Gemini 3.5, which remains the main
+classification/arbitration model. The guard provider is the only
+caller of Decision 1; the classification pipeline is untouched.
+
+Decision 1 is a typed Decisions API call
+(`client.decisions.create`), not a `generate_content` request, so it
+cannot be selected by swapping a model ID in the Gemini text provider.
+It asks **two independent binary questions in one API call** instead
+of one three-way choice:
+
+1. `should_notify` - `notify` vs. `do_not_notify`
+2. `delivery_category` - the original category vs. `full_stack`
+
+The category answer is used only when the first answer is `notify`, so
+a weak category answer can never turn a delivery into a suppression.
+Each binary question has a 50% baseline, unlike a three-way plurality
+vote; this is the reason for the two-question shape. By default the
+top answer wins (argmax). Setting
+`GEMINI_DECISION_GUARD_FULL_STACK_MIN_CONFIDENCE` above `0` adds a
+confidence floor that only affects weak `full_stack` answers: the job
+is still delivered, but under its original category. The default `0`
+keeps argmax behavior.
+
+The provider uses the same resilience machinery as the main Gemini
+text provider:
+
+- an SDK HTTP timeout (`RUNTIME.http_timeout_seconds`) passed through
+  `HttpOptions.timeout` in milliseconds;
+- `tenacity` retries on transient failures, bounded by
+  `GEMINI_DECISION_GUARD_MAX_RETRIES`;
+- per-key rotation and cooldown tracking through the shared
+  `app.llm.rotation.run_with_rotation` executor;
+- the same guard deadline for the whole rotation.
+
+A content-safety block from the Decisions API is treated as a
+suppression: the provider returns `do_not_notify` directly and does
+**not** fall through to Groq, since the content was already rejected
+on safety grounds. Other provider failures do fall through to the next
+provider in the chain.
+
+Decision 1 accepts a far larger context than Groq, but phase 1 still
+bounds guard input with `_bound_guard_input()` to Groq's per-minute
+token budget. This keeps a single job's input identical across the
+provider chain, so a Groq fallback sees exactly what Decision 1 saw
+and cannot fail deterministically on size.
+
+## 11.5 Enabling the guard
 
 `run_guarded.py` forces `NOTIFICATION_GUARD_ENABLED=true` **before**
 importing the application. The ordering is load-bearing: configuration is
@@ -1647,7 +1712,9 @@ environment (`.env`). Notable groups:
 
 ``` text
 LLM_PROVIDERS                          provider order
-GEMINI_API_KEY / GROQ_API_KEY ...      provider credentials
+GEMINI_API_KEYS / GROQ_API_KEY ...     provider credentials
+                                       (comma-separated; each provider
+                                       rotates across its keys in order)
 JOB_SOURCES                            enabled sources
 JOB_SOURCE_<ID>_POLL_INTERVAL          per-source cadence
 ENABLED_WORKERS                        which workers to run
@@ -1657,6 +1724,13 @@ RTJOBS_DETAIL_MAX_ATTEMPTS             RTJobs detail retries before title-only
 RTJOBS_DETAIL_TIMEOUT_SECONDS          per-detail-page fetch ceiling
 RTJOBS_DETAIL_CONCURRENCY              concurrent RTJobs detail fetches
 NOTIFICATION_GUARD_ENABLED             guard on/off
+NOTIFICATION_GUARD_PROVIDERS           guard provider order (groq, gemini-decision)
+GROQ_NOTIFICATION_GUARD_API_KEY        Groq guard credentials
+GROQ_NOTIFICATION_GUARD_MODELS         Groq guard model order
+GEMINI_DECISION_GUARD_API_KEYS         Decision 1 guard keys (empty = GEMINI_API_KEYS)
+GEMINI_DECISION_GUARD_MODEL            Decision 1 model id
+GEMINI_DECISION_GUARD_MAX_RETRIES      Decision 1 transient retry ceiling
+GEMINI_DECISION_GUARD_FULL_STACK_MIN_CONFIDENCE  full_stack floor (0 = argmax)
 URL_SHORTENER_FAILURE_MODE             fail_open / fail_closed
 DATABASE_URL / REDIS_URL               backing services
 ```

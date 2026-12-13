@@ -12,6 +12,7 @@ def _load(provider_id):
         # Default adapter; future providers can register a class here without
         # changing the guard orchestration contract.
         "groq": "app.notification_guard.groq:GroqNotificationGuard",
+        "gemini-decision": "app.notification_guard.decision:GeminiDecisionNotificationGuard",
     }
     path = paths.get(provider_id)
     if path is None:

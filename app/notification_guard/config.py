@@ -50,6 +50,31 @@ NOTIFICATION_GUARD_MAX_RETRIES = int(
 NOTIFICATION_GUARD_PROVIDERS = tuple(x.strip() for x in os.getenv("NOTIFICATION_GUARD_PROVIDERS", "groq").split(",") if x.strip())
 
 
+# Gemini Decision 1 guard provider. Dedicated keys are optional: when this
+# is empty, the guard reuses the main pipeline's GEMINI_API_KEYS.
+GEMINI_DECISION_GUARD_API_KEYS = [
+    key.strip()
+    for key in os.getenv("GEMINI_DECISION_GUARD_API_KEYS", "").split(",")
+    if key.strip()
+]
+
+GEMINI_DECISION_GUARD_MODEL = (
+    os.getenv("GEMINI_DECISION_GUARD_MODEL", "gemini-decision-1").strip()
+    or "gemini-decision-1"
+)
+
+GEMINI_DECISION_GUARD_MAX_RETRIES = int(
+    os.getenv("GEMINI_DECISION_GUARD_MAX_RETRIES", "2")
+)
+
+# 0 disables the threshold (argmax for the category answer). When > 0, a
+# full_stack win below this calibrated confidence keeps the job under its
+# original category while still delivering it.
+GEMINI_DECISION_GUARD_FULL_STACK_MIN_CONFIDENCE = float(
+    os.getenv("GEMINI_DECISION_GUARD_FULL_STACK_MIN_CONFIDENCE", "0")
+)
+
+
 # Guard input bounding. Wuzzuf descriptions can legitimately sit at the
 # scraper's 200K-char cap. The guard runs on Groq's on-demand tier, whose
 # per-model budgets are small (verified in production: gpt-oss family
@@ -110,15 +135,32 @@ GUARD_MIN_TEXT_CHARS = int(
 def validate():
     if NOTIFICATION_GUARD_MAX_RETRIES < 1:
         raise ValueError("GROQ_NOTIFICATION_GUARD_MAX_RETRIES must be >= 1")
-    if NOTIFICATION_GUARD_ENABLED and not NOTIFICATION_GUARD_API_KEYS:
-        raise ValueError("NOTIFICATION_GUARD_ENABLED=true requires GROQ_NOTIFICATION_GUARD_API_KEY")
-    if NOTIFICATION_GUARD_ENABLED and not NOTIFICATION_GUARD_MODELS:
-        raise ValueError("NOTIFICATION_GUARD_ENABLED=true requires GROQ_NOTIFICATION_GUARD_MODELS or GROQ_MODELS")
+    if GEMINI_DECISION_GUARD_MAX_RETRIES < 1:
+        raise ValueError("GEMINI_DECISION_GUARD_MAX_RETRIES must be >= 1")
+    if not 0 <= GEMINI_DECISION_GUARD_FULL_STACK_MIN_CONFIDENCE <= 1:
+        raise ValueError(
+            "GEMINI_DECISION_GUARD_FULL_STACK_MIN_CONFIDENCE must be between 0 and 1"
+        )
     if not NOTIFICATION_GUARD_PROVIDERS:
         raise ValueError("NOTIFICATION_GUARD_PROVIDERS must contain at least one provider")
-    unknown = sorted(set(x.lower() for x in NOTIFICATION_GUARD_PROVIDERS) - {"groq"})
+
+    providers = {x.strip().lower() for x in NOTIFICATION_GUARD_PROVIDERS}
+    unknown = sorted(providers - {"groq", "gemini-decision"})
     if unknown:
         raise ValueError(f"NOTIFICATION_GUARD_PROVIDERS contains unknown provider(s): {', '.join(unknown)}")
+
+    if NOTIFICATION_GUARD_ENABLED:
+        if "groq" in providers:
+            if not NOTIFICATION_GUARD_API_KEYS:
+                raise ValueError("NOTIFICATION_GUARD_ENABLED=true with the groq provider requires GROQ_NOTIFICATION_GUARD_API_KEY")
+            if not NOTIFICATION_GUARD_MODELS:
+                raise ValueError("NOTIFICATION_GUARD_ENABLED=true with the groq provider requires GROQ_NOTIFICATION_GUARD_MODELS or GROQ_MODELS")
+        if "gemini-decision" in providers:
+            if not GEMINI_DECISION_GUARD_API_KEYS and not os.getenv("GEMINI_API_KEYS", "").strip():
+                raise ValueError(
+                    "NOTIFICATION_GUARD_ENABLED=true with the gemini-decision provider requires "
+                    "GEMINI_DECISION_GUARD_API_KEYS or GEMINI_API_KEYS"
+                )
 
 
 validate()
