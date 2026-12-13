@@ -56,6 +56,30 @@ if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
 
+def _use_example_telegram_configuration() -> None:
+    """Use the documented complete channel config for composition checks.
+
+    Pytest collection can provide a placeholder channel through the ambient
+    environment. The real composition smoke test must satisfy the production
+    channel contract, while still using example IDs and making no Telegram
+    network connections.
+    """
+    example = _REPO_ROOT / ".env.example"
+    values = {}
+    required = {"TARGET_CHANNEL_IDS", "CHANNEL_SOURCE_ROUTES"}
+    for line in example.read_text(encoding="utf-8").splitlines():
+        key, separator, value = line.partition("=")
+        if separator and key in required:
+            values[key] = value.strip()
+    missing = required - values.keys()
+    if missing:
+        raise RuntimeError(
+            ".env.example is missing smoke-test configuration: "
+            + ", ".join(sorted(missing))
+        )
+    os.environ.update(values)
+
+
 def _verify_guarded_entrypoints_in_fresh_processes() -> None:
     """Re-verify the run / run_guarded semantics in isolated fresh
     interpreters (see module docstring for why one-interpreter imports
@@ -173,6 +197,7 @@ def _run_smoke_checks():
 
 
 def main() -> int:
+    _use_example_telegram_configuration()
     # Persistence is Postgres/Redis now, not an embedded SQLite file --
     # this script needs a reachable DATABASE_URL and REDIS_URL (e.g. CI
     # service containers). Without them (a plain local `pytest tests/`
