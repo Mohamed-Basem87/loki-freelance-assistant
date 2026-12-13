@@ -133,8 +133,11 @@ async def linkedin_get(
                         port = -1
                     if (
                         target_parts.scheme.lower() not in ("http", "https")
-                        or target_parts.username
-                        or target_parts.password
+                        or "@" in target_parts.netloc
+                        or (
+                            urlparse(current_url).scheme.lower() == "https"
+                            and target_parts.scheme.lower() == "http"
+                        )
                         or port not in (None, 80 if target_parts.scheme.lower() == "http" else 443)
                         or not any(
                         host == allowed or host.endswith("." + allowed)

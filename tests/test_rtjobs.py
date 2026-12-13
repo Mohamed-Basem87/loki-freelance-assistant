@@ -13,6 +13,8 @@ Covers the pieces that make RTJobs sector channels safe to ingest:
 * the cross-source dedupe keys for LinkedIn and Wuzzuf URLs.
 """
 import asyncio
+import re
+import time
 import uuid
 from types import SimpleNamespace
 
@@ -20,6 +22,7 @@ import pytest
 
 import app.services.job_detail_enrichment as enrichment
 import app.services.message_processor as message_processor
+import app.services.state as state_module
 from app.adapters.parsers import rtjobs as rtjobs_parser
 from app.adapters.repositories.postgres import PostgresRepository
 from app.adapters.sources.telegram import TelegramChannelJobSource
@@ -135,6 +138,8 @@ def test_allow_listed_origins_are_classified():
     assert classify_job_url("HTTPS://WWW.LINKEDIN.COM:443/jobs/view/1") == "linkedin"
     assert classify_job_url("https://jobs.linkedin.com/jobs/view/1") == "linkedin"
     assert classify_job_url("https://linkedin.com:8443/jobs/view/1") is None
+    assert classify_job_url("https://@linkedin.com/jobs/view/1") is None
+    assert classify_job_url("https://:@linkedin.com/jobs/view/1") is None
     assert classify_job_url("https://linkedin.com.evil.org/jobs/view/1") is None
     assert classify_job_url("ftp://linkedin.com/jobs/view/1") is None
     assert classify_job_url("https://例え.テスト/jobs/view/1") is None
@@ -550,10 +555,18 @@ def test_enrichment_rejects_untrusted_host_before_fetch(monkeypatch):
     assert called["fetch"] is False
 
 
-def test_linkedin_job_id_parser_accepts_slugged_share_urls():
-    assert enrichment._linkedin_job_id(
-        "https://www.linkedin.com/jobs/view/senior-engineer-acme-4123456789/"
-    ) == "4123456789"
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://www.linkedin.com/jobs/view/4123456789",
+        "https://www.linkedin.com/jobs/view/4123456789/",
+        "https://www.linkedin.com/jobs/view/4123456789?refId=x",
+        "https://www.linkedin.com/jobs/view/senior-engineer-acme-4123456789/",
+        "https://www.linkedin.com/jobs/view/senior-engineer-acme-4123456789?eBP=x",
+    ],
+)
+def test_linkedin_job_id_parser_accepts_share_url_variants(url):
+    assert enrichment._linkedin_job_id(url) == "4123456789"
 
 
 def test_detail_attempt_cap_survives_enrichment_state_reset(monkeypatch):
@@ -584,6 +597,22 @@ def test_detail_attempt_cap_survives_enrichment_state_reset(monkeypatch):
         _detail_job(), identity_source=identity, job_id=job_id
     ))
     assert calls["n"] == 2
+
+
+def test_detail_attempt_ttl_prunes_capped_attempts_on_read(monkeypatch, tmp_path):
+    manager = state_module.StateManager()
+    key = "-100999\x1fexpired-job"
+    old = time.time() - state_module._RTJOBS_DETAIL_ATTEMPTS_TTL_SECONDS - 1
+    manager.data = {
+        state_module._RTJOBS_DETAIL_ATTEMPTS_KEY: {
+            key: {"count": 5, "updated_at": old}
+        }
+    }
+    monkeypatch.setattr(state_module, "STATE_FILE", tmp_path / "state.json")
+
+    assert manager.get_rtjobs_detail_attempt("-100999", "expired-job") == 0
+    assert key not in manager.data[state_module._RTJOBS_DETAIL_ATTEMPTS_KEY]
+    assert (tmp_path / "state.json").exists()
 
 
 def test_detail_configuration_rejects_non_finite_and_invalid_values(monkeypatch):
@@ -624,7 +653,23 @@ def test_telegram_composition_rejects_stale_partial_channel_list(monkeypatch):
         composition.compose()
 
 
-def test_scraper_detail_redirects_cannot_leave_the_marketplace_host():
+@pytest.mark.parametrize(
+    "linkedin_target,wuzzuf_target",
+    [
+        ("http://127.0.0.1/admin", "http://127.0.0.1/admin"),
+        (
+            "http://www.linkedin.com/jobs/view/1",
+            "http://wuzzuf.net/jobs/p/backend",
+        ),
+        (
+            "https://@linkedin.com/jobs/view/1",
+            "https://@wuzzuf.net/jobs/p/backend",
+        ),
+    ],
+)
+def test_scraper_detail_redirects_cannot_leave_the_marketplace_host(
+    linkedin_target, wuzzuf_target
+):
     from scraper.linkedin_scraper import _request_detail as linkedin_request
     from scraper.wuzzuf_scraper import _request_detail as wuzzuf_request
 
@@ -643,7 +688,7 @@ def test_scraper_detail_redirects_cannot_leave_the_marketplace_host():
 
         async def get(self, url, **kwargs):
             self.urls.append(url)
-            return Response(302, {"Location": "http://127.0.0.1/admin"})
+            return Response(302, {"Location": linkedin_target})
 
     class WuzzufSession:
         def __init__(self):
@@ -651,7 +696,7 @@ def test_scraper_detail_redirects_cannot_leave_the_marketplace_host():
 
         async def get(self, url, **kwargs):
             self.urls.append(url)
-            return Response(302, {"Location": "http://127.0.0.1/admin"})
+            return Response(302, {"Location": wuzzuf_target})
 
     linkedin = LinkedInSession()
     wuzzuf = WuzzufSession()
@@ -673,6 +718,45 @@ def test_scraper_detail_redirects_cannot_leave_the_marketplace_host():
     asyncio.run(run())
     assert linkedin.urls == ["https://www.linkedin.com/jobs/view/1"]
     assert wuzzuf.urls == ["https://wuzzuf.net/jobs/p/backend"]
+
+
+def test_standalone_wuzzuf_scraper_follows_same_host_redirects(monkeypatch):
+    import scraper.wuzzuf_scraper as wuzzuf_scraper
+
+    class Response:
+        def __init__(self, status, headers=None):
+            self.status = status
+            self.headers = headers or {}
+
+    class Session:
+        def __init__(self):
+            self.requests = []
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def get(self, url, **kwargs):
+            self.requests.append((url, kwargs))
+            if len(self.requests) == 1:
+                return Response(302, {"Location": "/jobs/p/backend-role/"})
+            return Response(200)
+
+    session = Session()
+    monkeypatch.setattr(wuzzuf_scraper, "FetcherSession", lambda **kwargs: session)
+    monkeypatch.setattr(wuzzuf_scraper, "parse_wuzzuf_detail", lambda job, response: job)
+    jobs = [{"Link": "https://wuzzuf.net/jobs/p/backend-role"}]
+
+    result = asyncio.run(wuzzuf_scraper.scrape_wuzzuf_details(jobs))
+
+    assert result == jobs
+    assert [url for url, _ in session.requests] == [
+        "https://wuzzuf.net/jobs/p/backend-role",
+        "https://wuzzuf.net/jobs/p/backend-role/",
+    ]
+    assert all(kwargs["follow_redirects"] is False for _, kwargs in session.requests)
 
 
 # ---------------------------------------------------------------------------
@@ -701,6 +785,10 @@ def test_marketplace_dedupe_keys_require_allow_listed_hosts():
     assert _extract_project_id("https://linkedin.com.evil.org/jobs/view/4123456789") is None
     assert _extract_project_id("https://evilwuzzuf.net/jobs/p/backend-role") is None
     assert _extract_project_id("https://wuzzuf.net/jobs/p/backend-role") == "wuzzuf:backend-role"
+    assert _extract_project_id("ftp://www.linkedin.com/jobs/view/4123456789") is None
+    assert _extract_project_id("ftp://wuzzuf.net/jobs/p/backend-role") is None
+    assert _extract_project_id("www.linkedin.com/jobs/view/4123456789") is None
+    assert _extract_project_id("www.wuzzuf.net/jobs/p/backend-role") is None
 
 
 def test_postgres_legacy_marketplace_lookup_uses_bounded_url_candidates():
@@ -733,11 +821,27 @@ def test_postgres_legacy_marketplace_lookup_uses_bounded_url_candidates():
         "https://www.linkedin.com/jobs/view/4123456789",
         "https://linkedin.com/jobs/view/4123456789",
     }
-    assert repository._sync_find_marketplace_job_uuid("linkedin", urls) == expected_uuid
+    assert repository._sync_find_marketplace_job_uuid(
+        "linkedin", urls, project_id="linkedin:4123456789"
+    ) == expected_uuid
     assert 'lower("Source") = :source' in captured["statement"]
-    assert '"URL" IN (' in captured["statement"]
+    assert 'lower("URL") IN (' in captured["statement"]
     assert captured["params"]["source"] == "linkedin"
     assert {value for key, value in captured["params"].items() if key.startswith("url_")} == urls
+    assert captured["params"]["project_pattern"] == r"/jobs/view/(?:[^/?#]*-)?4123456789(?:[/?#]|$)"
+
+
+def test_marketplace_url_pattern_matches_percent_encoded_wuzzuf_slug():
+    pattern = PostgresRepository._marketplace_project_url_pattern(
+        "wuzzuf", "wuzzuf:backend role"
+    )
+    assert pattern is not None
+    assert re.search(pattern, "https://www.wuzzuf.net/jobs/p/backend%20role/")
+    assert re.search(pattern, "https://wuzzuf.net/jobs/p/backend role")
+    unicode_pattern = PostgresRepository._marketplace_project_url_pattern(
+        "wuzzuf", "wuzzuf:éclair role"
+    )
+    assert re.search(unicode_pattern.lower(), "https://wuzzuf.net/jobs/p/%c3%89clair%20role".lower())
 
 
 # ---------------------------------------------------------------------------

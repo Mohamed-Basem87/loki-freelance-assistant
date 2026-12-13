@@ -218,14 +218,13 @@ class StateManager:
     async def async_set_last_message_id(self, channel_id, message_id):
         await self.run(self.set_last_message_id, channel_id, message_id)
 
-    def increment_rtjobs_detail_attempt(self, identity_source, job_id):
-        """Persist a retry count for a held RTJobs message."""
-        now = time.time()
-        records = self.data.setdefault(_RTJOBS_DETAIL_ATTEMPTS_KEY, {})
+    def _prune_rtjobs_detail_attempts(self, now=None):
+        records = self.data.get(_RTJOBS_DETAIL_ATTEMPTS_KEY, {})
         if not isinstance(records, dict):
-            records = {}
-            self.data[_RTJOBS_DETAIL_ATTEMPTS_KEY] = records
+            return False
+        now = time.time() if now is None else now
         cutoff = now - _RTJOBS_DETAIL_ATTEMPTS_TTL_SECONDS
+        changed = False
         for key, record in list(records.items()):
             try:
                 updated_at = float(record.get("updated_at", 0) or 0)
@@ -233,6 +232,17 @@ class StateManager:
                 updated_at = 0
             if updated_at < cutoff:
                 records.pop(key, None)
+                changed = True
+        return changed
+
+    def increment_rtjobs_detail_attempt(self, identity_source, job_id):
+        """Persist a retry count for a held RTJobs message."""
+        now = time.time()
+        records = self.data.setdefault(_RTJOBS_DETAIL_ATTEMPTS_KEY, {})
+        if not isinstance(records, dict):
+            records = {}
+            self.data[_RTJOBS_DETAIL_ATTEMPTS_KEY] = records
+        self._prune_rtjobs_detail_attempts(now)
         key = f"{identity_source}\x1f{job_id}"
         record = records.get(key, {})
         count = int(record.get("count", 0) or 0) + 1
@@ -252,6 +262,8 @@ class StateManager:
         records = self.data.get(_RTJOBS_DETAIL_ATTEMPTS_KEY, {})
         if not isinstance(records, dict):
             return 0
+        if self._prune_rtjobs_detail_attempts():
+            self.save()
         record = records.get(f"{identity_source}\x1f{job_id}", {})
         try:
             return int(record.get("count", 0) or 0)

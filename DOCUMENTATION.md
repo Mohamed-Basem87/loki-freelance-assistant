@@ -396,6 +396,9 @@ Sources are configured in `config/project.json` under `job_sources` and
 selected/overridden in the environment (`JOB_SOURCES`,
 `JOB_SOURCE_<ID>_POLL_INTERVAL`, `JOB_SOURCE_<ID>_ENABLED`). A job source
 runs only when it is both `enabled` and present in `ENABLED_WORKERS`.
+Telegram can use either the live `telegram` worker or the poll-mode
+`telegram_channels` source worker; enable only one because both drive the
+same channel source and watermarks.
 
 The enabled scraper sources use these independent snapshot paths:
 

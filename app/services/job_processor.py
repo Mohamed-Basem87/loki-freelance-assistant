@@ -96,14 +96,15 @@ def _extract_project_id(url: str):
     except ValueError:
         parsed = urlparse("")
     host = (parsed.hostname or "").lower().rstrip(".")
-    if host == "linkedin.com" or host.endswith(".linkedin.com"):
+    http_url = parsed.scheme.lower() in {"http", "https"}
+    if http_url and (host == "linkedin.com" or host.endswith(".linkedin.com")):
         linkedin = re.search(r"/jobs/view/(?:[^/?#]*-)?(\d+)(?:/|$)", parsed.path)
     else:
         linkedin = None
     if linkedin:
         return f"linkedin:{linkedin.group(1)}"
 
-    if host == "wuzzuf.net" or host.endswith(".wuzzuf.net"):
+    if http_url and (host == "wuzzuf.net" or host.endswith(".wuzzuf.net")):
         wuzzuf = re.search(r"/jobs/p/([^/?#]+)", parsed.path, re.IGNORECASE)
     else:
         wuzzuf = None
@@ -618,7 +619,7 @@ async def process_job(job: dict, job_id: str, identity_source: str = None):
                 f"https://www.wuzzuf.net/jobs/p/{encoded_slug}",
             })
         marketplace_legacy_uuid = await logger.find_marketplace_job_uuid(
-            marketplace_source, candidates
+            marketplace_source, candidates, project_id=project_id
         )
         if marketplace_legacy_uuid:
             await dedup.claim_cross_source_project(project_id, marketplace_legacy_uuid)

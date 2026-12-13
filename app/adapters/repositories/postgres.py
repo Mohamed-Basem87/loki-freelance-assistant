@@ -20,6 +20,7 @@ that used to rely on that app-level serialization for atomicity
 Postgres's own constraints/row-locking instead -- see each method's
 docstring for exactly how.
 """
+import re
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -465,19 +466,64 @@ class PostgresRepository(JobRepository):
             ).mappings().fetchone()
         return dict(row) if row is not None else None
 
-    def _sync_find_marketplace_job_uuid(self, source, urls):
-        candidates = list(dict.fromkeys(str(url) for url in urls if url))
-        if not candidates:
+    @staticmethod
+    def _marketplace_project_url_pattern(source, project_id):
+        """Build a parameter value matching equivalent marketplace URL forms.
+
+        LinkedIn's numeric job ID is stable across slugged and bare share URLs.
+        Wuzzuf's slug is case-insensitive in our project identity and may be
+        either literal or percent-encoded in the stored URL.
+        """
+        source = str(source or "").lower()
+        prefix, separator, value = str(project_id or "").partition(":")
+        if not separator or prefix != source or not value:
             return None
-        placeholders = ", ".join(f":url_{index}" for index in range(len(candidates)))
+        if source == "linkedin" and value.isdigit():
+            return rf"/jobs/view/(?:[^/?#]*-)?{re.escape(value)}(?:[/?#]|$)"
+        if source != "wuzzuf":
+            return None
+
+        variants = {value, value.upper(), value.title(), value.swapcase()}
+        component_patterns = []
+        for variant in variants:
+            component = []
+            for character in variant:
+                literal = re.escape(character)
+                encoded = "".join(
+                    f"%{byte:02x}" for byte in character.encode("utf-8")
+                )
+                component.append(f"(?:{literal}|{re.escape(encoded)})")
+            component_patterns.append("".join(component))
+        return (
+            r"/jobs/p/(?:"
+            + "|".join(component_patterns)
+            + r")(?:[/?#]|$)"
+        )
+
+    def _sync_find_marketplace_job_uuid(self, source, urls, project_id=None):
+        candidates = list(dict.fromkeys(
+            str(url).strip().lower() for url in urls if str(url).strip()
+        ))
+        project_pattern = self._marketplace_project_url_pattern(source, project_id)
+        if not candidates and not project_pattern:
+            return None
         params = {"source": str(source).lower()}
-        params.update({f"url_{index}": url for index, url in enumerate(candidates)})
+        conditions = []
+        if candidates:
+            placeholders = ", ".join(
+                f":url_{index}" for index in range(len(candidates))
+            )
+            conditions.append(f'lower("URL") IN ({placeholders})')
+            params.update({f"url_{index}": url for index, url in enumerate(candidates)})
+        if project_pattern:
+            conditions.append('lower("URL") ~ :project_pattern')
+            params["project_pattern"] = project_pattern.lower()
         with self._engine.connect() as conn:
             row = conn.execute(
                 text(
                     'SELECT "Job UUID" FROM jobs '
                     'WHERE lower("Source") = :source '
-                    f'AND "URL" IN ({placeholders}) LIMIT 1'
+                    f'AND ({" OR ".join(conditions)}) LIMIT 1'
                 ),
                 params,
             ).fetchone()

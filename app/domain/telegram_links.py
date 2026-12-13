@@ -78,7 +78,7 @@ def classify_job_url(url):
         return None
     if parsed.scheme.lower() not in ("http", "https"):
         return None
-    if parsed.username or parsed.password:
+    if "@" in parsed.netloc:
         return None
     if port is not None and port != (443 if parsed.scheme.lower() == "https" else 80):
         return None

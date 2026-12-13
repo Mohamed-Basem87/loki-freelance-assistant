@@ -821,8 +821,11 @@ async def _request_detail(session, url, allowed_redirect_hosts=None):
             port = -1
         if (
             target_parts.scheme.lower() not in ("http", "https")
-            or target_parts.username
-            or target_parts.password
+            or "@" in target_parts.netloc
+            or (
+                urlparse(current_url).scheme.lower() == "https"
+                and target_parts.scheme.lower() == "http"
+            )
             or port not in (None, 80 if target_parts.scheme.lower() == "http" else 443)
             or allowed_redirect_hosts is None
             or not any(
@@ -857,7 +860,17 @@ async def scrape_wuzzuf_details(jobs):
         impersonate="chrome", timeout=HTTP_TIMEOUT, retries=HTTP_RETRIES,
         retry_delay=HTTP_RETRY_DELAY, follow_redirects="safe",
     ) as session:
-        tasks = [asyncio.create_task(fetch_wuzzuf_detail(job, session, semaphore)) for job in jobs]
+        tasks = [
+            asyncio.create_task(
+                fetch_wuzzuf_detail(
+                    job,
+                    session,
+                    semaphore,
+                    allowed_redirect_hosts=("wuzzuf.net",),
+                )
+            )
+            for job in jobs
+        ]
         results = []
         for task in asyncio.as_completed(tasks):
             results.append(await task)

@@ -116,7 +116,8 @@ def reset_state():
 
 
 def _linkedin_job_id(url):
-    match = re.search(r"/jobs/view/(?:[^/?#]*-)?(\d+)(?:/|$)", url or "")
+    path = urlparse(url or "").path
+    match = re.search(r"/jobs/view/(?:[^/?#]*-)?(\d+)(?:/|$)", path)
     return match.group(1) if match else ""
 
 

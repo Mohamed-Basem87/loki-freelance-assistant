@@ -20,7 +20,9 @@ classification() honors the "Final Decision"/lease conditional the
 SQL adapter enforces with a real UPDATE.
 """
 import asyncio
+import re
 from datetime import datetime, timezone
+from urllib.parse import unquote, urlparse
 
 from app.adapters.repositories.postgres import (
     COLUMN_MAP,
@@ -101,12 +103,27 @@ class MemRepository:
         row = self.rows.get(job_uuid)
         return dict(row) if row is not None else None
 
-    async def find_marketplace_job_uuid(self, source, urls):
+    async def find_marketplace_job_uuid(self, source, urls, project_id=None):
         await self._roll()
-        url_set = set(urls)
+        url_set = {str(url).strip().lower() for url in urls if str(url).strip()}
+        project_prefix, _, project_value = str(project_id or "").partition(":")
         for job_uuid, row in self.rows.items():
-            if str(row.get("Source", "")).lower() == str(source).lower() and row.get("URL") in url_set:
+            if str(row.get("Source", "")).lower() != str(source).lower():
+                continue
+            row_url = str(row.get("URL") or "")
+            if row_url.strip().lower() in url_set:
                 return job_uuid
+            if project_prefix != str(source).lower() or not project_value:
+                continue
+            path = urlparse(row_url).path
+            if project_prefix == "linkedin" and project_value.isdigit():
+                pattern = rf"/jobs/view/(?:[^/?#]*-)?{re.escape(project_value)}(?:/|$)"
+                if re.search(pattern, path, re.IGNORECASE):
+                    return job_uuid
+            elif project_prefix == "wuzzuf":
+                match = re.search(r"/jobs/p/([^/?#]+)", path, re.IGNORECASE)
+                if match and unquote(match.group(1)).casefold() == project_value.casefold():
+                    return job_uuid
         return None
 
     async def create_job_if_absent(self, **kwargs):

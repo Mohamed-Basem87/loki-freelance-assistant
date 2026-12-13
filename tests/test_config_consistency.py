@@ -19,7 +19,7 @@ go through RUNTIME's resolved paths, not a bare os.getenv() re-read.
 """
 from pathlib import Path
 
-from app.infra.runtime_config import RUNTIME
+from app.infra.runtime_config import RUNTIME, _known_workers
 
 
 def test_healthcheck_reads_paths_from_the_same_resolved_runtime_config():
@@ -59,3 +59,7 @@ def test_a_relative_override_resolves_against_base_dir_not_cwd():
     resolved = _resolve_path("loki_freelance_bot.db")
     assert resolved == str(BASE_DIR / "loki_freelance_bot.db")
     assert Path(resolved).is_absolute()
+
+
+def test_telegram_poll_source_worker_is_a_supported_runtime_worker():
+    assert "telegram_channels" in _known_workers

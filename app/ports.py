@@ -96,7 +96,7 @@ class JobRepository(ABC):
     def initialize(self): raise NotImplementedError
     def save(self): raise NotImplementedError
     def get_job(self, job_uuid): raise NotImplementedError
-    def find_marketplace_job_uuid(self, source, urls): raise NotImplementedError
+    def find_marketplace_job_uuid(self, source, urls, project_id=None): raise NotImplementedError
     def create_job_if_absent(self, **kwargs): raise NotImplementedError
     def update_job(self, job_uuid, **kwargs): raise NotImplementedError
     def has_job(self, job_uuid): raise NotImplementedError

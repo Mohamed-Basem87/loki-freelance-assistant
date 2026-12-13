@@ -360,6 +360,7 @@ if RUNTIME.url_shortener_failure_mode not in {"fail_open", "fail_closed"}:
 
 _known_workers = {
     "telegram",
+    "telegram_channels",
     "classification_retry",
     "notification_retry",
     "user_notifications",
