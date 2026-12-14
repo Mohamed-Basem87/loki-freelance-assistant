@@ -56,7 +56,7 @@ def test_job_sources_env_selector_rejects_unknown_source(monkeypatch):
 
 def test_all_scraper_sources_are_active_by_default():
     assert {
-        "mostaql", "kafiil", "nafezly", "linkedin", "wuzzuf", "freelancer", "upwork"
+        "mostaql", "kafiil", "nafezly", "linkedin", "wuzzuf", "upwork", "freelancer"
     } <= set(active_ids())
 
 

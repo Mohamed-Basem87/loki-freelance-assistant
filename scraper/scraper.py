@@ -10,7 +10,9 @@ origin rather than by a hardcoded interval:
 
 * Mostaql, Kafiil, Nafezly, and Freelancer use the shared direct-scraper engine,
   with bounded requests, pacing, and durable origin pauses;
-* LinkedIn and Wuzzuf discovery blocks use a persisted launcher
+* Upwork has a separate bounded page/detail flow and reports blocked
+  discovery to the launcher;
+* LinkedIn, Wuzzuf, and Upwork discovery blocks use a persisted launcher
   cooldown (5 minutes, doubling per consecutive hit, capped at 40 minutes).
   A clean run clears it, and a restart preserves the active cooldown.
 """
@@ -26,6 +28,7 @@ try:
     from .linkedin_scraper import run as run_linkedin
     from .mostaql_scraper import run as run_mostaql
     from .nafezly_scraper import run as run_nafezly
+    from .upwork_scraper import run as run_upwork
     from .wuzzuf_scraper import run as run_wuzzuf
 except ImportError:  # direct execution from scraper/scraper.py
     from common import clear_rate_limit, pop_rate_limit, scraper_data_file
@@ -35,6 +38,7 @@ except ImportError:  # direct execution from scraper/scraper.py
     from linkedin_scraper import run as run_linkedin
     from mostaql_scraper import run as run_mostaql
     from nafezly_scraper import run as run_nafezly
+    from upwork_scraper import run as run_upwork
     from wuzzuf_scraper import run as run_wuzzuf
 
 
@@ -55,6 +59,7 @@ PLATFORMS = (
     ("mostaql", run_mostaql, 0),
     ("kafiil", run_kafiil, 0),
     ("nafezly", run_nafezly, 0),
+    ("upwork", run_upwork, 0),
     ("freelancer", run_freelancer, 0),
 )
 
