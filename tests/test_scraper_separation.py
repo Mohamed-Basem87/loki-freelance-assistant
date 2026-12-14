@@ -105,7 +105,7 @@ def test_file_source_config_reads_platform_specific_snapshots():
     assert intervals["linkedin"] == 300
     assert intervals["wuzzuf"] == 300
     assert intervals["upwork"] == 60
-    assert enabled["upwork"] is False
+    assert enabled["upwork"] is True
 
 
 def test_freelancer_source_is_its_own_job_source():

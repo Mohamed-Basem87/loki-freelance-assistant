@@ -230,7 +230,7 @@
       "id": "upwork",
       "adapter": "app.adapters.sources.scraper_file:UpworkFileJobSource",
       "poll_interval": 60,
-      "enabled": false,
+      "enabled": true,
       "display_name": "Upwork",
       "aliases": [
         "upwork"
