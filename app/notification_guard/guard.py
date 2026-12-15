@@ -243,13 +243,8 @@ def _build_combined_system_prompt(
     """
     Combine the original category's guard prompt with full_stack's
     into one prompt that asks for a category choice instead of a
-    plain yes/no. Both source prompts end with their own standalone
-    "return {"decision": ...}" output-format instruction, written for
-    single-category use; those are explicitly overridden here rather
-    than left to conflict, matching the same pattern
-    app.llm.manager uses when composing multiple category prompts for
-    arbitration (a category's own embedded output-format instructions
-    do not apply once another prompt is concatenated alongside it).
+    plain yes/no. The output contract is defined once at the end of
+    this composed prompt.
 
     Deliberately loads exactly two prompts, never more: the tiering
     system already narrowed this job to one specialist category, so
@@ -259,10 +254,8 @@ def _build_combined_system_prompt(
     """
     return f"""You are choosing between exactly two possible outcomes for this job,
 each governed by its own scope/rejection criteria below. Use each
-section only to judge whether that section's scope fits. Ignore any
-output-format instructions inside either section (e.g. any
-"return {{\"decision\": ...}}" line they contain) -- the output format
-for THIS decision is given at the end of this prompt instead.
+section only to judge whether that section's scope fits. The output
+format for THIS decision is given at the end of this prompt.
 
 === OPTION A: "{original_category_id}" ===
 {original_prompt}
@@ -278,8 +271,9 @@ Decide:
 1. Should this job be notified at all? Apply whichever of the two
    sections above is the better fit for the work actually described.
 2. If notifying: is it genuinely just "{original_category_id}" work,
-   or does the work actually span multiple layers such that
-   "{arbitration_category_id}" (per OPTION B's own criteria) is the more accurate category?
+   or does OPTION B's own criteria identify a complete web application
+   that no specialist section owns? Choose "{arbitration_category_id}"
+   only then; do not choose it merely because multiple layers are mentioned.
 
 Return exactly one JSON object and nothing else:
 {{"decision": "notify" | "do_not_notify", "category": "{original_category_id}" | "{arbitration_category_id}"}}
@@ -420,8 +414,8 @@ class NotificationGuard:
         """
         Superset of allow(): also lets the guard reclassify the job
         from its original keyword-matched category to "full_stack"
-        when the work genuinely spans multiple layers rather than
-        being purely "{category_id}" work.
+        when OPTION B's own criteria identify a complete web application
+        that no specialist owns, rather than work purely in "{category_id}".
 
         Returns {"allowed": bool, "category_id": str}. category_id is
         always either the original category_id or "full_stack" --

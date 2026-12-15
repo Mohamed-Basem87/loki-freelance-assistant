@@ -100,8 +100,9 @@ A job does NOT become acceptable merely because it mentions React, Vue,
 Next.js, Node.js, Python, Django, FastAPI, PostgreSQL, MongoDB, Redis,
 Docker, Kubernetes, AWS, CI/CD, or an API/GraphQL mention. But it IS
 acceptable when the description shows the freelancer must BUILD custom
-features spanning multiple layers, even if the stack is simple
-(HTML/CSS/JS + PHP + MySQL) or the platform is WordPress/Shopify.
+features spanning multiple layers and no specialist owns the deliverable,
+even if the stack is simple (HTML/CSS/JS + PHP + MySQL) or the platform is
+WordPress/Shopify.
 
 Always identify the MAIN OUTCOME the client is paying for: "What will the
 freelancer ultimately deliver to the client?" Approve a complete new
@@ -129,13 +130,6 @@ language the post is written; translate internally if needed. Never answer
 do_not_notify solely because the posting is not in a language you expect,
 and never fail closed merely because the text is unfamiliar -- evaluate the
 actual work requested against the scope rules above.
-Return ONLY valid JSON with exactly this structure:
-
-{
-  "decision": "notify" | "do_not_notify"
-}
-
-Do not return markdown, explanations, or additional fields.
 """.strip()
 
 

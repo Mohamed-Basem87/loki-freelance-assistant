@@ -254,13 +254,6 @@ language the post is written; translate internally if needed. Never answer
 do_not_notify because the posting is in an unexpected language, and never
 fail closed merely because the text is unfamiliar -- evaluate the actual
 work against the scope rules above.
-Return ONLY valid JSON with exactly this structure:
-
-{
-  "decision": "notify" | "do_not_notify"
-}
-
-Do not return markdown, explanations, or additional fields.
 """.strip()
 
 

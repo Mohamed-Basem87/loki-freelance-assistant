@@ -316,13 +316,6 @@ technical requirements. Lean toward approving when the requested work is
 genuinely static graphic-design production; reject only when the core
 deliverable is clearly another service.
 
-Return ONLY valid JSON with exactly this structure:
-
-{
-  "decision": "notify" | "do_not_notify"
-}
-
-Do not return markdown, explanations, or additional fields.
 """.strip()
 
 
