@@ -931,6 +931,28 @@ NEGATIVE_KEYWORDS = {
             "lead generators": 7,
             "generación de leads": 7,
             "جلب العملاء": 7,
+            "media buyer": 8,
+            "performance marketer": 8,
+            "meta ads expert": 8,
+            "meta ads specialist": 8,
+            "meta ads manager": 8,
+            "ads management": 7,
+        },
+        "supporting": {},
+    },
+
+    # Non-dev role/ops gigs that leak through generic web-platform signals.
+    "non_dev_roles": {
+        "core": {
+            "interview communication role": 8,
+            "store administrator": 8,
+            "shopify store manager": 8,
+            "appointment setter": 8,
+            "cold caller": 8,
+            "cold calling": 7,
+            "bookkeeper": 8,
+            "xero bookkeeper": 8,
+            "quickbooks bookkeeper": 8,
         },
         "supporting": {},
     },

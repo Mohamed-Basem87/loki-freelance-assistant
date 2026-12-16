@@ -386,6 +386,31 @@ NEGATIVE_KEYWORDS = {
         "supporting": {},
     },
 
+    # Paid participant/gig recording studies (not app development). These
+    # gigs recruit people to record conversations/audio/videos for datasets
+    # and leak via generic mobile/app/platform keywords.
+    "recording_gigs": {
+        "core": {
+            "conversation recording": 8,
+            "record natural conversations": 8,
+            "audio recording study": 8,
+            "audio recording project": 8,
+            "voice recording project": 8,
+            "conversation recording opportunity": 8,
+            "recording opportunity": 6,
+            "record conversations with a partner": 8,
+            "record videos from your phone": 8,
+            "video recording study": 8,
+            "voice speakers needed": 8,
+            "voice speaker needed": 8,
+        },
+        "supporting": {
+            "paid conversation recording": 5,
+            "recording project": 4,
+            "needed to record videos": 5,
+        },
+    },
+
     # Hardware/mechanical product design that merely mentions an app.
     "hardware_design": {
         "core": {
@@ -443,6 +468,11 @@ NEGATIVE_KEYWORDS = {
             "اعلان ممول": 8,
             "زيادة تحميل التطبيق": 8,
             "زيادة التنزيلات": 8,
+            "bring in more players": 8,
+            "attract more players": 8,
+            "promote my app": 6,
+            "free fire players": 8,
+            "join my paid matches": 7,
         },
         "supporting": {},
     },

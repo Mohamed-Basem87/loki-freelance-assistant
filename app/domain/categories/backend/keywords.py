@@ -498,11 +498,12 @@ POSITIVE_KEYWORDS = {
             "postback": 7,
             "conversion tracking": 7,
             "vendor tracking": 7,
-            "affiliate management": 6,
-            "affiliate link": 6,
-            "affiliate program": 6,
         },
-        "supporting": {},
+        "supporting": {
+            "affiliate management": 4,
+            "affiliate link": 3,
+            "affiliate program": 4,
+        },
     },
 
     # Data-pipeline/feed engineering. API pull -> transform (CSV) ->
@@ -641,18 +642,19 @@ POSITIVE_KEYWORDS = {
     # membership, payments).
     "marketplace": {
         "core": {
-            "auction": 7,
             "auction platform": 8,
             "auction website": 8,
             "live auction": 8,
             "online auction": 8,
-            "مزاد": 7,
-            "المزاد": 7,
-            "online marketplace": 8,
             "booking marketplace": 8,
             "marketplace development": 7,
         },
-        "supporting": {},
+        "supporting": {
+            "auction": 4,
+            "مزاد": 4,
+            "المزاد": 4,
+            "online marketplace": 4,
+        },
     },
 
     "crypto_exchange": {
@@ -833,6 +835,42 @@ NEGATIVE_KEYWORDS = {
     "recruitment": {
         "core": {
             "staff augmentation": 8,
+        },
+        "supporting": {},
+    },
+
+    # Employment/admin role postings (not freelance dev projects). These
+    # match generic backend keywords (databases/auth/architecture/erp) but
+    # are hiring for in-house roles.
+    "employment_roles": {
+        "core": {
+            "accountant": 8,
+            "senior accountant": 8,
+            "ar accountant": 8,
+            "billing accountant": 8,
+            "chief accountant": 8,
+            "payroll specialist": 8,
+            "hr coordinator": 8,
+            "hr operations specialist": 8,
+            "administrative specialist": 8,
+            "administrative manager": 8,
+            "customer service representative": 8,
+            "customer service specialist": 8,
+            "call center agent": 8,
+            "receptionist": 8,
+            "office manager": 8,
+            "business development executive": 8,
+            "sales representative": 8,
+            "sales specialist": 8,
+            "proposal engineer": 8,
+            "medical sales representative": 8,
+            "bookkeeper": 8,
+            "xero bookkeeper": 8,
+            "quickbooks bookkeeper": 8,
+            "appointment setter": 8,
+            "cold caller": 8,
+            "cold calling": 7,
+            "recruitment partner": 8,
         },
         "supporting": {},
     },
