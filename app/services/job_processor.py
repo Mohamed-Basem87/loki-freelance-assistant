@@ -590,9 +590,17 @@ async def process_job(job: dict, job_id: str, identity_source: str = None):
     # job_id and therefore derived this marketplace-scoped UUID. Recognize
     # that historical row before creating a Telegram-identity row; this
     # bridges old deliveries without changing the UUID contract or schema.
+    # Only for NEW canonical rows: an existing incomplete/retry row must not
+    # self-match here (find_marketplace_job_uuid would return its own UUID)
+    # and skip the real processing path (fallback recheck / arbitration).
     marketplace_source = str(job.get("source") or "").strip().lower()
     marketplace_url = str(job.get("url") or "").strip()
-    if project_id and marketplace_source in {"linkedin", "wuzzuf"} and marketplace_url:
+    if (
+        existing is None
+        and project_id
+        and marketplace_source in {"linkedin", "wuzzuf"}
+        and marketplace_url
+    ):
         parsed_url = urlparse(marketplace_url)
         path = parsed_url.path.rstrip("/")
         canonical_url = f"{parsed_url.scheme}://{parsed_url.netloc}{path}"
