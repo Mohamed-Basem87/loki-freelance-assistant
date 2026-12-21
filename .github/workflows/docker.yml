@@ -195,9 +195,11 @@ jobs:
           username: ${{ vars.DEPLOY_USER }}
           port: ${{ vars.DEPLOY_PORT || '22' }}
           key: ${{ secrets.SSH_PRIVATE_KEY }}
-          # The health wait alone can take ~3m (see the loop below); leave
-          # room for the image pull, recreate and prune on a busy host.
-          command_timeout: "10m"
+          # Image pull + recreate can take ~3m on a busy host, and the
+          # health wait below can take several more when Docker's probe
+          # retries a slow start. A 10m budget was being exhausted before
+          # the gate could print its own diagnostic, so leave real slack.
+          command_timeout: "20m"
           script: |
             set -e
             cd ${{ vars.DEPLOY_DIR }}
@@ -224,8 +226,13 @@ jobs:
             # transient "unhealthy" probes instead of failing on the first one;
             # only the final status after the full window decides the deploy.
             STATUS=""
+            LAST_STATUS=""
             for i in $(seq 1 48); do
               STATUS="$(docker inspect --format '{{.State.Health.Status}}' "$(docker compose ps -q loki)" 2>/dev/null || true)"
+              if [ "$STATUS" != "$LAST_STATUS" ]; then
+                echo "health status: ${STATUS:-unknown} (poll $i)"
+                LAST_STATUS="$STATUS"
+              fi
               if [ "$STATUS" = "healthy" ]; then
                 break
               fi

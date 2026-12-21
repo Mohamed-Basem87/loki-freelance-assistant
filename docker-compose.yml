@@ -58,11 +58,12 @@ services:
     healthcheck:
       test: ["CMD", "python", "-m", "app.infra.healthcheck"]
       interval: 30s
-      # Must stay comfortably above healthcheck._CONNECT_TIMEOUT_SECONDS so
-      # the probe's own DB/Redis connect budget (5s) can complete instead of
-      # being killed by Docker. The old 5s timeout was also clipping the
-      # probe itself under host load, flipping the container unhealthy.
-      timeout: 15s
+      # Must stay comfortably above the probe's own DB/Redis connect budget
+      # (healthcheck._CONNECT_TIMEOUT_SECONDS, 5s) AND above occasional slow
+      # interpreter/import startup under host load. A 15s timeout was clipping
+      # probes that needed ~26-35s to finish, flipping an otherwise working
+      # container unhealthy and blocking the CI deploy health gate.
+      timeout: 60s
       retries: 4
       # Covers the Postgres/Redis connectivity probe and real startup work
       # (Neonize login/group discovery, the first scraper pass). Failures

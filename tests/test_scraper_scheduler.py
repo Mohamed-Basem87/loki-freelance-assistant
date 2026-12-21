@@ -21,7 +21,10 @@ def _beatless(monkeypatch):
     import app.wiring.scraper_scheduler as scheduler_module
 
     async def _idle(seconds, worker_id, state=None, cadence=None):
-        await asyncio.sleep(0)
+        # Keep a tiny yield: a bare sleep(0) makes the loop spin thousands of
+        # times in a test, which churns the liveness-beat helper's tasks and
+        # makes cancellation timing flaky.
+        await asyncio.sleep(0.001)
 
     monkeypatch.setattr(scheduler_module, "sleep_with_beats", _idle)
 
@@ -302,3 +305,56 @@ def test_scheduler_recovers_to_alive_after_a_successful_run_following_failures(
         assert entry is not None and entry["state"] == "alive"
 
     asyncio.run(scenario())
+
+
+def test_scheduler_beats_during_a_long_scrape_run(monkeypatch, tmp_path):
+    """A legitimate scrape pass must not trip the per-worker staleness check
+    just because it outlasts one heartbeat snapshot. Beats are bounded, so a
+    hung child cannot be kept 'alive' indefinitely by this helper."""
+    import app.wiring.scraper_scheduler as scheduler_module
+
+    beats = []
+
+    class FakeLiveness:
+        def beat(self, worker_id, state=None):
+            beats.append((worker_id, state))
+
+    monkeypatch.setattr(scheduler_module, "liveness", FakeLiveness())
+    monkeypatch.setattr(scheduler_module, "RUN_BEAT_SECONDS", 0.05)
+    monkeypatch.setattr(scheduler_module, "LIVENESS_BEAT_CADENCE_SECONDS", 0.01)
+
+    finished = None
+
+    async def slow_run(script_path, workdir, timeout=600):
+        await asyncio.sleep(0.12)
+        finished.set()
+        return 0
+
+    async def _idle(seconds, worker_id, state=None, cadence=None):
+        # Stay in the idle sleep long enough for the test to cancel before a
+        # second run starts; otherwise extra beats from that run muddy the
+        # bounded-run assertion below.
+        await asyncio.sleep(0.5)
+
+    monkeypatch.setattr(scheduler_module, "_run_scraper_once", slow_run)
+    monkeypatch.setattr(scheduler_module, "sleep_with_beats", _idle)
+
+    loop = scraper_scheduler_factory(
+        script_path=tmp_path / "scraper.py", workdir=tmp_path, interval=0.05
+    )
+
+    async def scenario():
+        nonlocal finished
+        finished = asyncio.Event()
+        task = asyncio.create_task(loop())
+        await asyncio.wait_for(finished.wait(), timeout=2)
+        await asyncio.sleep(0.02)  # let the loop record the successful outcome
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(scenario())
+    # Initial beat + bounded cadence beats during the run + final outcome beat.
+    assert 3 <= len(beats) <= 8
+    assert all(worker_id == "scraper_scheduler" for worker_id, _ in beats)
+    assert {state for _, state in beats} == {"alive"}

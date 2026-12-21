@@ -211,6 +211,16 @@ def test_write_heartbeat_records_a_monotonic_snapshot_timestamp(tmp_paths):
 # ------------------------------------------------------------------
 
 
+def test_default_stale_window_covers_real_scraper_cycles():
+    """The scheduler only beats between full passes, and a pass across
+    Upwork/Mostaql/Wuzzuf can take ~40s each. The default window must not
+    flag that normal progress as a hung worker."""
+    assert healthcheck._WORKER_STALE_MULTIPLIER >= 8
+    assert healthcheck._WORKER_STALE_AFTER_SECONDS >= (
+        8 * healthcheck.RUNTIME.heartbeat_interval_seconds
+    )
+
+
 def test_fresh_alive_worker_with_recent_beat_is_healthy(tmp_paths):
     """A worker beating just before the snapshot is healthy: libe ticks
     relative to the snapshot timestamp stay well inside the window."""

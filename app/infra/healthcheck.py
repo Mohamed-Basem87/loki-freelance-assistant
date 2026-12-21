@@ -176,13 +176,16 @@ def expected_critical_workers(enabled_workers=None, job_sources=None):
 # configuration: a critical worker in state "alive" whose last beat is
 # older than this many ticks of the configured snapshot cadence has
 # stopped beating/progressing even though its task is still technically
-# present. Three snapshots' worth of slack keeps normal scheduling jitter
-# (a beat that lands just after a snapshot write) from causing false
-# failures while still flagging a stuck worker within ~45s at the default
-# 15s cadence -- worse than dead-but-recorded (instant) but far sooner
-# than the global 90s tick expiry, and importantly it can NEVER be hidden
-# by a still-ticking global heartbeat.
-_WORKER_STALE_MULTIPLIER = 3
+# present. Eight snapshots' worth of slack (120s at the default 15s
+# cadence) covers real scraper cycles -- the scheduler only beats between
+# full passes, and a pass across Upwork/Mostaql/Wuzzuf can take ~40s each
+# -- without hiding a genuinely stuck worker for long. The scheduler also
+# beats during a run up to a bounded budget (see scraper_scheduler.py), so
+# long-but-successful cycles stay fresh while a run that truly hangs still
+# goes stale well before the scraper's own 600s hang guard. Critically,
+# this per-worker check can NEVER be masked by a still-ticking global
+# heartbeat.
+_WORKER_STALE_MULTIPLIER = 8
 _WORKER_STALE_AFTER_SECONDS = _WORKER_STALE_MULTIPLIER * RUNTIME.heartbeat_interval_seconds
 
 

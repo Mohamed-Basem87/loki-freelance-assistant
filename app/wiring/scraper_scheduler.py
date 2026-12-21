@@ -28,10 +28,17 @@ of tripping the TaskGroup's whole-process shutdown.
 
 import asyncio
 import sys
+from contextlib import suppress
 from pathlib import Path
 
-from app.infra.heartbeat import sleep_with_beats, liveness, STATE_ALIVE, STATE_DEAD
-from app.infra.runtime_config import BASE_DIR
+from app.infra.heartbeat import (
+    LIVENESS_BEAT_CADENCE_SECONDS,
+    sleep_with_beats,
+    liveness,
+    STATE_ALIVE,
+    STATE_DEAD,
+)
+from app.infra.runtime_config import BASE_DIR, RUNTIME
 
 
 WORKER_ID = "scraper_scheduler"
@@ -66,6 +73,14 @@ SCRAPER_WORKDIR = Path(BASE_DIR) / "scraper"
 # a scrape budget. A stuck child is killed without stalling the app.
 SCRAPER_TIMEOUT_SECONDS = 600
 
+# A healthy full pass can take ~40s per platform and therefore outlast the
+# old 45s per-worker staleness window. Keep this worker's liveness fresh
+# while a run is in progress, but only for a bounded budget: four heartbeat
+# intervals (60s at the default 15s cadence) comfortably covers a real
+# scrape while still letting a run that truly hangs go stale (and be killed
+# by SCRAPER_TIMEOUT_SECONDS) instead of looking alive forever.
+RUN_BEAT_SECONDS = 4 * RUNTIME.heartbeat_interval_seconds
+
 # How much of the child's non-signal stdout to echo into the app log per run.
 # Verbose request lines ("Fetched (200) ...") from whichever platform finishes
 # last would otherwise fill a plain tail and hide every other platform's
@@ -85,6 +100,41 @@ SIGNAL_MARKERS = (
 )
 # Defensive bound: a pathological run cannot flood the log with signals.
 MAX_SIGNAL_LINES = 60
+
+
+async def _beat_during_run(awaitable, worker_id, state):
+    """Await ``awaitable`` while keeping ``worker_id``'s liveness fresh.
+
+    The worker used to beat only in its idle sleep, so a legitimate long
+    scrape made healthcheck.py report ``stale_workers: scraper_scheduler``
+    even though the child was progressing normally. Beating at the shared
+    cadence during the run closes that gap. The beats stop after
+    ``RUN_BEAT_SECONDS`` so a hung child cannot be kept "alive" forever by
+    this helper -- the per-worker staleness check still fires for that case.
+    """
+    liveness.beat(worker_id, state)
+    # A cancellation that lands while we are awaiting the cancelled beater
+    # in `finally` must still escape: suppressing the beater's own
+    # CancelledError must not swallow a cancellation of the worker task.
+    worker_task = asyncio.current_task()
+
+    async def _beater():
+        remaining = float(RUN_BEAT_SECONDS)
+        while remaining > 0:
+            step = min(LIVENESS_BEAT_CADENCE_SECONDS, remaining)
+            await asyncio.sleep(step)
+            remaining -= step
+            liveness.beat(worker_id, state)
+
+    beater = asyncio.create_task(_beater())
+    try:
+        return await awaitable
+    finally:
+        beater.cancel()
+        with suppress(asyncio.CancelledError):
+            await beater
+        if worker_task is not None and worker_task.cancelling():
+            raise asyncio.CancelledError
 
 
 async def _run_scraper_once(script_path, workdir, timeout=SCRAPER_TIMEOUT_SECONDS):
@@ -156,10 +206,19 @@ def scraper_scheduler_factory(
 
     async def _loop():
         consecutive_failures = 0
+        # State from the previous outcome, carried into the next run so a
+        # worker already reported dead is not temporarily marked alive just
+        # because it started another attempt. It self-heals once that run
+        # actually succeeds.
+        loop_state = STATE_ALIVE
         while True:
             failed = False
             try:
-                returncode = await _run_scraper_once(script_path, workdir)
+                returncode = await _beat_during_run(
+                    _run_scraper_once(script_path, workdir),
+                    worker_id,
+                    loop_state,
+                )
                 if returncode != 0:
                     failed = True
                     print(
