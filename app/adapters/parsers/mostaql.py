@@ -26,6 +26,16 @@ _HEADER_LINE_RES = (
 )
 _PROFILE_START_RE = re.compile(r"^👤\ufe0f?\s*")
 _DETAILS_LINE_RE = re.compile(r"^📄\ufe0f?\s*تفاصيل المشروع")
+# Mostaql Telegram posts end with a channel-owned hashtag footer, e.g.
+#   \u200f🧩 #برمجة #تطوير_البرمجيات #هندسة_البرمجيات
+# It is routing metadata, not part of the job brief, so it must not reach
+# the stored Description (classifier, guard, or Redis DTO). Match only a
+# whole trailing line starting with 🧩 followed by hashtags, so hashtags
+# inside the actual brief are preserved.
+_HASHTAG_FOOTER_LINE_RE = re.compile(
+    r"^[\u200e\u200f\u202a-\u202e\ufeff\u200b\s]*"
+    r"\U0001f9e9\ufe0f?\s*#\S+(?:\s+#\S+)*\s*$"
+)
 
 
 def _is_mostaql_source(source: str) -> bool:
@@ -82,6 +92,21 @@ def _strip_profile_header(lines: list[str]) -> list[str] | None:
     return lines[:header_index] + lines[end_index:]
 
 
+def _strip_hashtag_footer(lines: list[str]) -> list[str]:
+    """Drop the trailing 🧩 #... channel footer, preserving body hashtags."""
+    result = list(lines)
+    while result:
+        line = result[-1]
+        if not line.strip():
+            result.pop()
+            continue
+        if _HASHTAG_FOOTER_LINE_RE.match(line):
+            result.pop()
+            continue
+        break
+    return result
+
+
 def _strip_mostaql_header(lines: list[str], source: str) -> tuple[list[str], str]:
     if not _is_mostaql_source(source):
         return lines, ""
@@ -116,7 +141,10 @@ def parse(source: str, text: str) -> dict[str, str]:
     lines, header_budget = _strip_mostaql_header(lines, source)
     title = _fallback_title("\n".join(lines))
     title_index = next((i for i, line in enumerate(lines) if line.strip()), None)
-    description_text = "\n".join(lines[title_index + 1:]) if title_index is not None else ""
+    description_lines = lines[title_index + 1:] if title_index is not None else []
+    if _is_mostaql_source(source):
+        description_lines = _strip_hashtag_footer(description_lines)
+    description_text = "\n".join(description_lines)
     return {
         "title": title,
         "description": _normalize_description(description_text),

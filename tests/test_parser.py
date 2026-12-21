@@ -184,7 +184,58 @@ def test_mostaql_markerless_profile_header_is_stripped():
     ):
         assert leaked not in job["description"]
     assert "مطلوب إنشاء متجر إلكتروني عربي لمنتجات العسل." in job["description"]
-    assert "#برمجة_مواقع" in job["description"]
+    # The trailing channel hashtag footer is metadata, not part of the brief.
+    assert "#برمجة_مواقع" not in job["description"]
+    assert "🧩" not in job["description"]
+
+
+def test_mostaql_trailing_hashtag_footer_is_stripped_from_description():
+    """The 🧩 hashtag footer is channel routing metadata, not job prose."""
+    text = (
+        "\u200f💼 استرجاع الوصول لدومين وتأمين استضافة منظومة\n"
+        "\u200f👤 Meaad A.\n"
+        "\u200f💼 مندوب مبيعات\n"
+        "\u200f💵 $50.00\n"
+        "\u200f⌛ 2 يومين\n"
+        "أبحث عن مختص بإدارة الدومينات والاستضافة لتشخيص مشكلة الوصول.\n"
+        "\u200f🧩 #برمجة #تطوير_البرمجيات #هندسة_البرمجيات #استضافة_المواقع #تصحيح_برمجي #حل_المشكلات"
+    )
+
+    job = parse_job("mostaql", text)
+
+    assert "أبحث عن مختص بإدارة الدومينات والاستضافة لتشخيص مشكلة الوصول." in job["description"]
+    for leaked in (
+        "🧩", "#برمجة", "#تطوير_البرمجيات", "#هندسة_البرمجيات",
+        "#استضافة_المواقع", "#تصحيح_برمجي", "#حل_المشكلات",
+    ):
+        assert leaked not in job["description"]
+    # Raw message is still available for audit.
+    assert "#برمجة" in job["raw_text"]
+
+
+def test_mostaql_hashtags_inside_body_are_kept():
+    """Only a trailing 🧩 line is a footer; hashtags in the brief survive."""
+    text = (
+        "\u200f💼 تعديل الأسعار والضريبة في أودو\n"
+        "المطلوب تعديل الأسعار في Odoo.\n"
+        "المهارات المطلوبة: #Odoo #محاسبة\n"
+        "\u200f🧩 #برمجة #تطوير_البرمجيات"
+    )
+
+    job = parse_job("مستقل | برمجة، تطوير المواقع والتطبيقات", text)
+
+    assert "#Odoo #محاسبة" in job["description"]
+    assert "#برمجة" not in job["description"]
+    assert "🧩" not in job["description"]
+
+
+def test_non_mostaql_hashtag_footer_is_not_stripped():
+    """Other sources keep their text byte-for-byte apart from normalization."""
+    text = "Build me an app\n\nNeed a backend.\n🧩 #برمجة #تطوير_البرمجيات"
+
+    job = parse_job("Some Other Source", text)
+
+    assert "🧩 #برمجة #تطوير_البرمجيات" in job["description"]
 
 
 def test_mostaql_older_header_with_details_divider_after_blank_is_stripped():
