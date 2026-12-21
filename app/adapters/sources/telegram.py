@@ -72,6 +72,7 @@ from app.wiring.dependencies import logger, state
 from app.services.message_processor import process_message
 from app.domain.source_ids import CHANNELS_SOURCE_ID
 from app.domain.telegram_links import apply_rtjobs_routing, looks_like_rtjobs
+from app.domain.telegram_chats import chat_display_name
 from app.ports import JobSource
 from app.infra.timeouts import call_with_timeout, iter_with_timeout
 from app.infra.heartbeat import (
@@ -966,7 +967,7 @@ async def _run_telegram_loop(client, channels, *, max_recovery_messages=None, re
 
         if chat is not None:
             print(
-                f"[TARGET] {chat.title} | "
+                f"[TARGET] {chat_display_name(chat, fallback=getattr(event, 'chat_id', ''))} | "
                 f"Message ID: {event.id}"
             )
         else:
@@ -1321,7 +1322,9 @@ class TelegramChannelJobSource(JobSource):
 
     def _parse_message(self, message, channel, identity_source):
         text = message.raw_text or ""
-        source = message.chat.title if getattr(message, "chat", None) else str(channel)
+        source = chat_display_name(
+            getattr(message, "chat", None), fallback=str(channel)
+        )
         route = self.channel_routes.get(str(identity_source).strip().lower())
         # RTJobs channels mix LinkedIn/Wuzzuf/other origins in one chat, so
         # the origin is resolved per message from the hidden link. Detect

@@ -264,3 +264,75 @@ def test_live_event_get_chat_is_bounded_by_the_external_call_timeout(monkeypatch
         "event.get_chat() must be routed through call_with_timeout with the "
         "loop's external-call deadline, not awaited bare"
     )
+
+
+def test_live_handler_logs_user_chat_without_title(monkeypatch, capsys):
+    """A monitored bot/user chat has no ``title``. The live handler's
+    metadata log must not crash on it before the message reaches the
+    durable processing path (Arab Lance / 8803139465 regression)."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from app.adapters.sources import telegram
+
+    registered = {"handler": None}
+    live_handled = {"n": 0}
+
+    def fake_call_with_timeout(awaitable, *, label, timeout=None):
+        async def _run():
+            return await awaitable
+
+        return _run()
+
+    class _FakeClient:
+        async def get_me(self):
+            return SimpleNamespace(first_name="Test")
+
+        def on(self, event_filter):
+            return event_filter
+
+        async def run_until_disconnected(self):
+            handler = registered["handler"]
+
+            def _chat_coro():
+                async def _get():
+                    return SimpleNamespace(first_name="Arab", last_name="Lance")
+
+                return _get()
+
+            fake_event = SimpleNamespace(
+                id=24947, chat_id=8803139465, get_chat=_chat_coro
+            )
+            await handler(fake_event)
+
+    def fake_new_message(**kwargs):
+        def decorator(handler):
+            registered["handler"] = handler
+            return handler
+
+        return decorator
+
+    async def fake_warm_entity_cache(client, channels=None):
+        return None
+
+    async def fake_recover_all_channels(
+        client, channel_locks, recovery_blocked, channels=None, max_messages=None
+    ):
+        for channel in channels:
+            recovery_blocked[channel] = False
+            channel_locks[channel].release()
+
+    async def fake_handle_live_message(event, channel_locks, recovery_blocked, raise_live_barrier):
+        live_handled["n"] += 1
+
+    monkeypatch.setattr(telegram, "call_with_timeout", fake_call_with_timeout)
+    monkeypatch.setattr(telegram.events, "NewMessage", fake_new_message)
+    monkeypatch.setattr(telegram, "_warm_entity_cache", fake_warm_entity_cache)
+    monkeypatch.setattr(telegram, "_recover_all_channels", fake_recover_all_channels)
+    monkeypatch.setattr(telegram, "_handle_live_message", fake_handle_live_message)
+
+    asyncio.run(telegram._run_telegram_loop(_FakeClient(), [8803139465], max_recovery_messages=0))
+
+    assert live_handled["n"] == 1
+    out = capsys.readouterr().out
+    assert "[TARGET] Arab Lance | Message ID: 24947" in out

@@ -4,6 +4,7 @@ from app.wiring.dependencies import logger
 from app.wiring.dependencies import parser
 from app.domain.source_ids import CHANNELS_SOURCE_ID
 from app.domain.telegram_links import apply_rtjobs_routing, looks_like_rtjobs
+from app.domain.telegram_chats import chat_display_name
 from app.infra.config import get_channel_source_routes
 
 def parse_job(source, text): return parser.parse(source, text)
@@ -16,13 +17,20 @@ async def process_message(event):
     try:
 
         text = event.raw_text or ""
-        source = event.chat.title if event.chat else ""
 
         # Telethon exposes chat_id on both a live NewMessage event and
         # a plain Message object returned by iter_messages() (used
         # during startup recovery -- see app.handlers.telegram), so
         # this works identically on both call paths.
         chat_id = getattr(event, "chat_id", None)
+
+        # A monitored chat can be a channel/supergroup (``title``) or a
+        # user/bot such as Arab Lance (``first_name``/``last_name``/
+        # ``username``). Reading ``chat.title`` directly raised
+        # AttributeError for bot chats, so recovery stopped on its first
+        # message and never wrote a job. The configured route is what
+        # actually selects the parser below; this label is the fallback.
+        source = chat_display_name(getattr(event, "chat", None), fallback=chat_id)
 
         route = get_channel_source_routes().get(str(chat_id or "").strip().lower())
 

@@ -46,6 +46,44 @@ def test_process_message_returns_true_after_successful_processing(monkeypatch):
     assert processed["identity_source"] == str(event.chat_id)
 
 
+def test_process_message_accepts_user_chat_with_configured_route(monkeypatch):
+    """Arab Lance is a Telegram User, not a channel. A bot chat with a
+    configured per-chat route must process normally instead of raising
+    ``'User' object has no attribute 'title'`` and stalling recovery."""
+    processed = {}
+    parsed = {}
+
+    async def fake_process_job(**kwargs):
+        processed.update(kwargs)
+
+    monkeypatch.setattr(message_processor, "process_job", fake_process_job)
+    monkeypatch.setattr(
+        message_processor,
+        "parse_job",
+        lambda source, text: (parsed.update(source=source) or _fake_job(source, text)),
+    )
+    monkeypatch.setattr(
+        message_processor,
+        "get_channel_source_routes",
+        lambda: {"8803139465": "mostaql"},
+    )
+
+    event = SimpleNamespace(
+        id=24938,
+        chat_id=8803139465,
+        chat=SimpleNamespace(
+            first_name="Arab", last_name="Lance", username="ArabLanceBot"
+        ),
+        raw_text="A valid job post",
+        buttons=None,
+    )
+
+    assert asyncio.run(message_processor.process_message(event)) is True
+    assert parsed["source"] == "mostaql"
+    assert processed["job"]["source"] == "mostaql"
+    assert processed["identity_source"] == "8803139465"
+
+
 def test_process_message_returns_false_when_processing_fails(monkeypatch):
     async def fake_process_job(**kwargs):
         raise RuntimeError("temporary processing failure")
