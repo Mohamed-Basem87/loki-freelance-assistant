@@ -125,11 +125,15 @@ RTJOBS_CHANNEL_IDS = frozenset({
     -1004331636603, -1003300129767, -1004482524685, -1004422066122,
     -1004292712854,
 })
-EXPECTED_TELEGRAM_CHANNEL_COUNT = 28
+# Sources that must each have at least one explicit chat route. Mostaql may
+# be served by any number of chats/bots (the two old Telegram channels were
+# merged into a single bot), so its route is validated by source id rather
+# than by a fixed chat id.
+REQUIRED_ROUTED_SOURCES = frozenset({"nafezly", "mostaql"})
+# Nafezly still has a single fixed channel identity. Keep this exact route so
+# a stale .env cannot silently stop routing it.
 REQUIRED_CHANNEL_SOURCE_ROUTES = {
     "-1001335768304": "nafezly",
-    "-1002142292720": "mostaql",
-    "-1001994689105": "mostaql",
 }
 
 # Backward-compatible values when configured; absent values stay None until an

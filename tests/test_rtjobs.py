@@ -653,6 +653,49 @@ def test_telegram_composition_rejects_stale_partial_channel_list(monkeypatch):
         composition.compose()
 
 
+def test_telegram_composition_accepts_mostaql_bot_route(monkeypatch):
+    """Mostaql may be served by any bot/chat id, not the old fixed channels."""
+    import app.wiring.composition as composition
+    from app.infra.config import RTJOBS_CHANNEL_IDS
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(
+        composition,
+        "TARGET_CHANNELS",
+        set(RTJOBS_CHANNEL_IDS) | {-1001335768304, 8803139465},
+    )
+    monkeypatch.setattr(
+        composition, "RUNTIME", SimpleNamespace(enabled_workers=("telegram",))
+    )
+    monkeypatch.setenv(
+        "CHANNEL_SOURCE_ROUTES", "-1001335768304=nafezly,8803139465=mostaql"
+    )
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+
+    # Validation passes; composition then fails on the next required env var.
+    with pytest.raises(RuntimeError, match="DATABASE_URL"):
+        composition.compose()
+
+
+def test_telegram_composition_requires_a_mostaql_route(monkeypatch):
+    import app.wiring.composition as composition
+    from app.infra.config import RTJOBS_CHANNEL_IDS
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(
+        composition,
+        "TARGET_CHANNELS",
+        set(RTJOBS_CHANNEL_IDS) | {-1001335768304, 8803139465},
+    )
+    monkeypatch.setattr(
+        composition, "RUNTIME", SimpleNamespace(enabled_workers=("telegram",))
+    )
+    monkeypatch.setenv("CHANNEL_SOURCE_ROUTES", "-1001335768304=nafezly")
+
+    with pytest.raises(RuntimeError, match="mostaql"):
+        composition.compose()
+
+
 @pytest.mark.parametrize(
     "linkedin_target,wuzzuf_target",
     [

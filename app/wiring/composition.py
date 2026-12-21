@@ -44,8 +44,8 @@ from app.adapters.sources.scraper_file import (
 from app.infra.config import (
     TARGET_CHANNELS,
     RTJOBS_CHANNEL_IDS,
-    EXPECTED_TELEGRAM_CHANNEL_COUNT,
     REQUIRED_CHANNEL_SOURCE_ROUTES,
+    REQUIRED_ROUTED_SOURCES,
     get_api_id,
     get_api_hash,
     get_phone_number,
@@ -161,35 +161,55 @@ def compose():
                 "Telegram ingestion is enabled."
             )
         missing_rtjobs = RTJOBS_CHANNEL_IDS - TARGET_CHANNELS
-        if missing_rtjobs or len(TARGET_CHANNELS) != EXPECTED_TELEGRAM_CHANNEL_COUNT:
+        if missing_rtjobs:
             missing = ",".join(str(channel) for channel in sorted(missing_rtjobs))
             raise RuntimeError(
-                "TARGET_CHANNEL_IDS must contain the 25 RTJobs channels and "
-                f"exactly {EXPECTED_TELEGRAM_CHANNEL_COUNT} Telegram channels total; "
-                f"missing RTJobs IDs: {missing or 'none'}; configured count: "
-                f"{len(TARGET_CHANNELS)}. Update the server .env before deploying."
+                "TARGET_CHANNEL_IDS must contain all 25 RTJobs channels; "
+                f"missing RTJobs IDs: {missing}. Update the server .env "
+                "before deploying."
             )
         configured_routes = get_channel_source_routes()
-        missing_routes = {
+        numeric_routes = {
+            int(chat_id): source_id
+            for chat_id, source_id in configured_routes.items()
+            if chat_id.lstrip("-").isdigit()
+        }
+        wrong_fixed_routes = {
             chat_id: source_id
             for chat_id, source_id in REQUIRED_CHANNEL_SOURCE_ROUTES.items()
             if configured_routes.get(chat_id) != source_id
         }
-        missing_target_routes = {
-            int(chat_id)
-            for chat_id in REQUIRED_CHANNEL_SOURCE_ROUTES
-            if int(chat_id) not in TARGET_CHANNELS
-        }
-        rtjobs_routes = RTJOBS_CHANNEL_IDS & {
-            int(chat_id) for chat_id in configured_routes if chat_id.lstrip("-").isdigit()
-        }
-        if missing_routes or missing_target_routes or rtjobs_routes:
+        missing_sources = sorted(
+            source_id
+            for source_id in REQUIRED_ROUTED_SOURCES
+            if source_id not in configured_routes.values()
+        )
+        unrouted_targets = sorted(
+            chat_id
+            for chat_id in TARGET_CHANNELS - RTJOBS_CHANNEL_IDS
+            if chat_id not in numeric_routes
+        )
+        routes_outside_targets = sorted(
+            chat_id for chat_id in numeric_routes if chat_id not in TARGET_CHANNELS
+        )
+        rtjobs_routes = sorted(RTJOBS_CHANNEL_IDS & numeric_routes.keys())
+        if (
+            wrong_fixed_routes
+            or missing_sources
+            or unrouted_targets
+            or routes_outside_targets
+            or rtjobs_routes
+        ):
             raise RuntimeError(
-                "CHANNEL_SOURCE_ROUTES must retain the Nafezly/Mostaql routes "
-                "and must not contain RTJobs channels; all required route "
-                "channels must also be in TARGET_CHANNEL_IDS. "
-                f"Missing target route channels: "
-                f"{','.join(str(channel) for channel in sorted(missing_target_routes)) or 'none'}."
+                "CHANNEL_SOURCE_ROUTES must route every non-RTJobs "
+                "TARGET_CHANNEL_IDS entry, include a route for each of "
+                f"{','.join(sorted(REQUIRED_ROUTED_SOURCES))}, retain the fixed "
+                "Nafezly route, and must not contain RTJobs channels. "
+                f"Wrong fixed routes: {wrong_fixed_routes or 'none'}; "
+                f"missing sources: {missing_sources or 'none'}; "
+                f"unrouted targets: {unrouted_targets or 'none'}; "
+                f"routes outside targets: {routes_outside_targets or 'none'}; "
+                f"RTJobs routes: {rtjobs_routes or 'none'}."
             )
         from app.services.job_detail_enrichment import validate_config
         validate_config()
