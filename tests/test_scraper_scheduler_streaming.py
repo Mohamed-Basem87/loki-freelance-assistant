@@ -2,9 +2,10 @@
 
 import asyncio
 import json
+import os
+import subprocess
 import tracemalloc
 
-import psutil
 import pytest
 
 import app.wiring.scraper_scheduler as scheduler_module
@@ -74,6 +75,23 @@ def _hung_child(tmp_path, pid_file):
     )
 
 
+def _pid_alive(pid):
+    """Check liveness with stdlib only (psutil is not a project dependency)."""
+    if os.name == "nt":
+        result = subprocess.run(
+            ["tasklist", "/FI", f"PID eq {pid}", "/NH"],
+            capture_output=True, text=True, check=False,
+        )
+        return str(pid) in result.stdout
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
 def test_timeout_kills_child_and_drains_tasks(tmp_path):
     pid_file = tmp_path / "child.pid"
     script = tmp_path / "scraper.py"
@@ -87,7 +105,7 @@ def test_timeout_kills_child_and_drains_tasks(tmp_path):
             task for task in asyncio.all_tasks() if task is not asyncio.current_task()
         ]
         assert not leftovers
-        assert not psutil.pid_exists(int(pid_file.read_text()))
+        assert not _pid_alive(int(pid_file.read_text()))
 
     asyncio.run(scenario())
 
@@ -111,7 +129,7 @@ def test_cancellation_kills_child_and_drains_tasks(tmp_path):
             t for t in asyncio.all_tasks() if t is not asyncio.current_task()
         ]
         assert not leftovers
-        assert not psutil.pid_exists(int(pid_file.read_text()))
+        assert not _pid_alive(int(pid_file.read_text()))
 
     asyncio.run(scenario())
 
