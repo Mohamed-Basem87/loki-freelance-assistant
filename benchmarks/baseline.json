@@ -1,0 +1,2055 @@
+{
+  "schema": "loki-benchmark/1",
+  "generated_at": "2026-12-24T21:08:13+0200",
+  "mode": "quick",
+  "iterations": 1,
+  "loop_tick_s": 0.005,
+  "environment": {
+    "python": "3.13.7",
+    "platform": "Windows-11-10.0.26300-SP0",
+    "processor": "Intel64 Family 6 Model 183 Stepping 1, GenuineIntel",
+    "cwd": "E:\\freelance-assistant",
+    "isolation": "temp dirs only; STATE_FILE_PATH/DATABASE_FILE_PATH/HEARTBEAT_FILE_PATH/SCRAPER_DATA_DIR redirected"
+  },
+  "scenarios": {
+    "empty_snapshot": {
+      "description": "empty_snapshot",
+      "iterations": 1,
+      "metrics": {
+        "cpu_s": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "wall_s": {
+          "median": 0.00040090002585202456,
+          "max": 0.00040090002585202456,
+          "min": 0.00040090002585202456,
+          "samples": [
+            0.00040090002585202456
+          ]
+        },
+        "tracemalloc_peak_bytes": {
+          "median": 16842.0,
+          "max": 16842.0,
+          "min": 16842.0,
+          "samples": [
+            16842.0
+          ]
+        },
+        "rss_delta_bytes": {
+          "median": 57344.0,
+          "max": 57344.0,
+          "min": 57344.0,
+          "samples": [
+            57344.0
+          ]
+        },
+        "disk_bytes_written": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "write_calls": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "snapshot_reads": {
+          "median": 2.0,
+          "max": 2.0,
+          "min": 2.0,
+          "samples": [
+            2.0
+          ]
+        },
+        "snapshot_writes": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "state_saves": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "state_serializations": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "json_dumps": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "json_dump": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "loop_lag_max_s": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "loop_lag_p95_s": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "loop_samples": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "jobs_processed": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "expected_jobs": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "duplicates": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "missed_jobs": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "simulated_latency_total_s": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "simulated_latency_max_s": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        }
+      },
+      "counter_details": {},
+      "driver_wall_s": 0.0028940000338479877
+    },
+    "unchanged_polls": {
+      "description": "unchanged_polls",
+      "iterations": 1,
+      "metrics": {
+        "cpu_s": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "wall_s": {
+          "median": 0.0031784999882802367,
+          "max": 0.0031784999882802367,
+          "min": 0.0031784999882802367,
+          "samples": [
+            0.0031784999882802367
+          ]
+        },
+        "tracemalloc_peak_bytes": {
+          "median": 403212.0,
+          "max": 403212.0,
+          "min": 403212.0,
+          "samples": [
+            403212.0
+          ]
+        },
+        "rss_delta_bytes": {
+          "median": 299008.0,
+          "max": 299008.0,
+          "min": 299008.0,
+          "samples": [
+            299008.0
+          ]
+        },
+        "disk_bytes_written": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "write_calls": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "snapshot_reads": {
+          "median": 3.0,
+          "max": 3.0,
+          "min": 3.0,
+          "samples": [
+            3.0
+          ]
+        },
+        "snapshot_writes": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "state_saves": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "state_serializations": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "json_dumps": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "json_dump": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "loop_lag_max_s": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "loop_lag_p95_s": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "loop_samples": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "jobs_processed": {
+          "median": 50.0,
+          "max": 50.0,
+          "min": 50.0,
+          "samples": [
+            50.0
+          ]
+        },
+        "expected_jobs": {
+          "median": 50.0,
+          "max": 50.0,
+          "min": 50.0,
+          "samples": [
+            50.0
+          ]
+        },
+        "duplicates": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "missed_jobs": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "simulated_latency_total_s": {
+          "median": 1.2838547229766846,
+          "max": 1.2838547229766846,
+          "min": 1.2838547229766846,
+          "samples": [
+            1.2838547229766846
+          ]
+        },
+        "simulated_latency_max_s": {
+          "median": 0.05017709732055664,
+          "max": 0.05017709732055664,
+          "min": 0.05017709732055664,
+          "samples": [
+            0.05017709732055664
+          ]
+        }
+      },
+      "counter_details": {},
+      "driver_wall_s": 0.005977399996481836
+    },
+    "small_incremental": {
+      "description": "small_incremental",
+      "iterations": 1,
+      "metrics": {
+        "cpu_s": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "wall_s": {
+          "median": 0.006408100016415119,
+          "max": 0.006408100016415119,
+          "min": 0.006408100016415119,
+          "samples": [
+            0.006408100016415119
+          ]
+        },
+        "tracemalloc_peak_bytes": {
+          "median": 264988.0,
+          "max": 264988.0,
+          "min": 264988.0,
+          "samples": [
+            264988.0
+          ]
+        },
+        "rss_delta_bytes": {
+          "median": 49152.0,
+          "max": 49152.0,
+          "min": 49152.0,
+          "samples": [
+            49152.0
+          ]
+        },
+        "disk_bytes_written": {
+          "median": 166848.0,
+          "max": 166848.0,
+          "min": 166848.0,
+          "samples": [
+            166848.0
+          ]
+        },
+        "write_calls": {
+          "median": 3.0,
+          "max": 3.0,
+          "min": 3.0,
+          "samples": [
+            3.0
+          ]
+        },
+        "snapshot_reads": {
+          "median": 4.0,
+          "max": 4.0,
+          "min": 4.0,
+          "samples": [
+            4.0
+          ]
+        },
+        "snapshot_writes": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "state_saves": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "state_serializations": {
+          "median": 3.0,
+          "max": 3.0,
+          "min": 3.0,
+          "samples": [
+            3.0
+          ]
+        },
+        "json_dumps": {
+          "median": 3.0,
+          "max": 3.0,
+          "min": 3.0,
+          "samples": [
+            3.0
+          ]
+        },
+        "json_dump": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "loop_lag_max_s": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "loop_lag_p95_s": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "loop_samples": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "jobs_processed": {
+          "median": 39.0,
+          "max": 39.0,
+          "min": 39.0,
+          "samples": [
+            39.0
+          ]
+        },
+        "expected_jobs": {
+          "median": 39.0,
+          "max": 39.0,
+          "min": 39.0,
+          "samples": [
+            39.0
+          ]
+        },
+        "duplicates": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "missed_jobs": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "simulated_latency_total_s": {
+          "median": 0.503230094909668,
+          "max": 0.503230094909668,
+          "min": 0.503230094909668,
+          "samples": [
+            0.503230094909668
+          ]
+        },
+        "simulated_latency_max_s": {
+          "median": 0.029644012451171875,
+          "max": 0.029644012451171875,
+          "min": 0.029644012451171875,
+          "samples": [
+            0.029644012451171875
+          ]
+        }
+      },
+      "counter_details": {},
+      "driver_wall_s": 0.008630700060166419
+    },
+    "records_1000_per_platform": {
+      "description": "records_1000_per_platform",
+      "iterations": 1,
+      "metrics": {
+        "cpu_s": {
+          "median": 0.0625,
+          "max": 0.0625,
+          "min": 0.0625,
+          "samples": [
+            0.0625
+          ]
+        },
+        "wall_s": {
+          "median": 0.07929429993964732,
+          "max": 0.07929429993964732,
+          "min": 0.07929429993964732,
+          "samples": [
+            0.07929429993964732
+          ]
+        },
+        "tracemalloc_peak_bytes": {
+          "median": 4796648.0,
+          "max": 4796648.0,
+          "min": 4796648.0,
+          "samples": [
+            4796648.0
+          ]
+        },
+        "rss_delta_bytes": {
+          "median": 1236992.0,
+          "max": 1236992.0,
+          "min": 1236992.0,
+          "samples": [
+            1236992.0
+          ]
+        },
+        "disk_bytes_written": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "write_calls": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "snapshot_reads": {
+          "median": 7.0,
+          "max": 7.0,
+          "min": 7.0,
+          "samples": [
+            7.0
+          ]
+        },
+        "snapshot_writes": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "state_saves": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "state_serializations": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "json_dumps": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "json_dump": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "loop_lag_max_s": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "loop_lag_p95_s": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "loop_samples": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "jobs_processed": {
+          "median": 700.0,
+          "max": 700.0,
+          "min": 700.0,
+          "samples": [
+            700.0
+          ]
+        },
+        "expected_jobs": {
+          "median": 700.0,
+          "max": 700.0,
+          "min": 700.0,
+          "samples": [
+            700.0
+          ]
+        },
+        "duplicates": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "missed_jobs": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "simulated_latency_total_s": {
+          "median": 210276.4027750492,
+          "max": 210276.4027750492,
+          "min": 210276.4027750492,
+          "samples": [
+            210276.4027750492
+          ]
+        },
+        "simulated_latency_max_s": {
+          "median": 600.7107138633728,
+          "max": 600.7107138633728,
+          "min": 600.7107138633728,
+          "samples": [
+            600.7107138633728
+          ]
+        }
+      },
+      "counter_details": {},
+      "driver_wall_s": 0.08957259997259825
+    },
+    "large_upwork_history": {
+      "description": "large_upwork_history",
+      "iterations": 1,
+      "metrics": {
+        "cpu_s": {
+          "median": 0.125,
+          "max": 0.125,
+          "min": 0.125,
+          "samples": [
+            0.125
+          ]
+        },
+        "wall_s": {
+          "median": 0.12245979998260736,
+          "max": 0.12245979998260736,
+          "min": 0.12245979998260736,
+          "samples": [
+            0.12245979998260736
+          ]
+        },
+        "tracemalloc_peak_bytes": {
+          "median": 5104632.0,
+          "max": 5104632.0,
+          "min": 5104632.0,
+          "samples": [
+            5104632.0
+          ]
+        },
+        "rss_delta_bytes": {
+          "median": 1085440.0,
+          "max": 1085440.0,
+          "min": 1085440.0,
+          "samples": [
+            1085440.0
+          ]
+        },
+        "disk_bytes_written": {
+          "median": 1573483.0,
+          "max": 1573483.0,
+          "min": 1573483.0,
+          "samples": [
+            1573483.0
+          ]
+        },
+        "write_calls": {
+          "median": 21783.0,
+          "max": 21783.0,
+          "min": 21783.0,
+          "samples": [
+            21783.0
+          ]
+        },
+        "snapshot_reads": {
+          "median": 1.0,
+          "max": 1.0,
+          "min": 1.0,
+          "samples": [
+            1.0
+          ]
+        },
+        "snapshot_writes": {
+          "median": 1.0,
+          "max": 1.0,
+          "min": 1.0,
+          "samples": [
+            1.0
+          ]
+        },
+        "state_saves": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "state_serializations": {
+          "median": 1.0,
+          "max": 1.0,
+          "min": 1.0,
+          "samples": [
+            1.0
+          ]
+        },
+        "json_dumps": {
+          "median": 1.0,
+          "max": 1.0,
+          "min": 1.0,
+          "samples": [
+            1.0
+          ]
+        },
+        "json_dump": {
+          "median": 1.0,
+          "max": 1.0,
+          "min": 1.0,
+          "samples": [
+            1.0
+          ]
+        },
+        "loop_lag_max_s": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "loop_lag_p95_s": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "loop_samples": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "jobs_processed": {
+          "median": 605.0,
+          "max": 605.0,
+          "min": 605.0,
+          "samples": [
+            605.0
+          ]
+        },
+        "expected_jobs": {
+          "median": 605.0,
+          "max": 605.0,
+          "min": 605.0,
+          "samples": [
+            605.0
+          ]
+        },
+        "duplicates": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "missed_jobs": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "simulated_latency_total_s": {
+          "median": 71683.65823101997,
+          "max": 71683.65823101997,
+          "min": 71683.65823101997,
+          "samples": [
+            71683.65823101997
+          ]
+        },
+        "simulated_latency_max_s": {
+          "median": 119.62150955200195,
+          "max": 119.62150955200195,
+          "min": 119.62150955200195,
+          "samples": [
+            119.62150955200195
+          ]
+        }
+      },
+      "counter_details": {},
+      "driver_wall_s": 0.12585269997362047
+    },
+    "long_descriptions": {
+      "description": "long_descriptions",
+      "iterations": 1,
+      "metrics": {
+        "cpu_s": {
+          "median": 0.015625,
+          "max": 0.015625,
+          "min": 0.015625,
+          "samples": [
+            0.015625
+          ]
+        },
+        "wall_s": {
+          "median": 0.007459599990397692,
+          "max": 0.007459599990397692,
+          "min": 0.007459599990397692,
+          "samples": [
+            0.007459599990397692
+          ]
+        },
+        "tracemalloc_peak_bytes": {
+          "median": 2434888.0,
+          "max": 2434888.0,
+          "min": 2434888.0,
+          "samples": [
+            2434888.0
+          ]
+        },
+        "rss_delta_bytes": {
+          "median": 1974272.0,
+          "max": 1974272.0,
+          "min": 1974272.0,
+          "samples": [
+            1974272.0
+          ]
+        },
+        "disk_bytes_written": {
+          "median": 605222.0,
+          "max": 605222.0,
+          "min": 605222.0,
+          "samples": [
+            605222.0
+          ]
+        },
+        "write_calls": {
+          "median": 98.0,
+          "max": 98.0,
+          "min": 98.0,
+          "samples": [
+            98.0
+          ]
+        },
+        "snapshot_reads": {
+          "median": 1.0,
+          "max": 1.0,
+          "min": 1.0,
+          "samples": [
+            1.0
+          ]
+        },
+        "snapshot_writes": {
+          "median": 1.0,
+          "max": 1.0,
+          "min": 1.0,
+          "samples": [
+            1.0
+          ]
+        },
+        "state_saves": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "state_serializations": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "json_dumps": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "json_dump": {
+          "median": 1.0,
+          "max": 1.0,
+          "min": 1.0,
+          "samples": [
+            1.0
+          ]
+        },
+        "loop_lag_max_s": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "loop_lag_p95_s": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "loop_samples": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "jobs_processed": {
+          "median": 3.0,
+          "max": 3.0,
+          "min": 3.0,
+          "samples": [
+            3.0
+          ]
+        },
+        "expected_jobs": {
+          "median": 3.0,
+          "max": 3.0,
+          "min": 3.0,
+          "samples": [
+            3.0
+          ]
+        },
+        "duplicates": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "missed_jobs": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "simulated_latency_total_s": {
+          "median": 0.03505754470825195,
+          "max": 0.03505754470825195,
+          "min": 0.03505754470825195,
+          "samples": [
+            0.03505754470825195
+          ]
+        },
+        "simulated_latency_max_s": {
+          "median": 0.02168583869934082,
+          "max": 0.02168583869934082,
+          "min": 0.02168583869934082,
+          "samples": [
+            0.02168583869934082
+          ]
+        }
+      },
+      "counter_details": {},
+      "driver_wall_s": 0.01306030002888292
+    },
+    "large_state_50k": {
+      "description": "large_state_50k",
+      "iterations": 1,
+      "metrics": {
+        "cpu_s": {
+          "median": 0.421875,
+          "max": 0.421875,
+          "min": 0.421875,
+          "samples": [
+            0.421875
+          ]
+        },
+        "wall_s": {
+          "median": 0.4369804000016302,
+          "max": 0.4369804000016302,
+          "min": 0.4369804000016302,
+          "samples": [
+            0.4369804000016302
+          ]
+        },
+        "tracemalloc_peak_bytes": {
+          "median": 4154224.0,
+          "max": 4154224.0,
+          "min": 4154224.0,
+          "samples": [
+            4154224.0
+          ]
+        },
+        "rss_delta_bytes": {
+          "median": 2809856.0,
+          "max": 2809856.0,
+          "min": 2809856.0,
+          "samples": [
+            2809856.0
+          ]
+        },
+        "disk_bytes_written": {
+          "median": 6404132.0,
+          "max": 6404132.0,
+          "min": 6404132.0,
+          "samples": [
+            6404132.0
+          ]
+        },
+        "write_calls": {
+          "median": 10.0,
+          "max": 10.0,
+          "min": 10.0,
+          "samples": [
+            10.0
+          ]
+        },
+        "snapshot_reads": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "snapshot_writes": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "state_saves": {
+          "median": 5.0,
+          "max": 5.0,
+          "min": 5.0,
+          "samples": [
+            5.0
+          ]
+        },
+        "state_serializations": {
+          "median": 10.0,
+          "max": 10.0,
+          "min": 10.0,
+          "samples": [
+            10.0
+          ]
+        },
+        "json_dumps": {
+          "median": 10.0,
+          "max": 10.0,
+          "min": 10.0,
+          "samples": [
+            10.0
+          ]
+        },
+        "json_dump": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "loop_lag_max_s": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "loop_lag_p95_s": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "loop_samples": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "jobs_processed": {
+          "median": 4.0,
+          "max": 4.0,
+          "min": 4.0,
+          "samples": [
+            4.0
+          ]
+        },
+        "expected_jobs": {
+          "median": 4.0,
+          "max": 4.0,
+          "min": 4.0,
+          "samples": [
+            4.0
+          ]
+        },
+        "duplicates": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "missed_jobs": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "simulated_latency_total_s": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "simulated_latency_max_s": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        }
+      },
+      "counter_details": {},
+      "driver_wall_s": 0.44488980004098266
+    },
+    "simultaneous_7_sources": {
+      "description": "simultaneous_7_sources",
+      "iterations": 1,
+      "metrics": {
+        "cpu_s": {
+          "median": 0.046875,
+          "max": 0.046875,
+          "min": 0.046875,
+          "samples": [
+            0.046875
+          ]
+        },
+        "wall_s": {
+          "median": 0.04924830002710223,
+          "max": 0.04924830002710223,
+          "min": 0.04924830002710223,
+          "samples": [
+            0.04924830002710223
+          ]
+        },
+        "tracemalloc_peak_bytes": {
+          "median": 618047.0,
+          "max": 618047.0,
+          "min": 618047.0,
+          "samples": [
+            618047.0
+          ]
+        },
+        "rss_delta_bytes": {
+          "median": 737280.0,
+          "max": 737280.0,
+          "min": 737280.0,
+          "samples": [
+            737280.0
+          ]
+        },
+        "disk_bytes_written": {
+          "median": 1389954.0,
+          "max": 1389954.0,
+          "min": 1389954.0,
+          "samples": [
+            1389954.0
+          ]
+        },
+        "write_calls": {
+          "median": 14.0,
+          "max": 14.0,
+          "min": 14.0,
+          "samples": [
+            14.0
+          ]
+        },
+        "snapshot_reads": {
+          "median": 21.0,
+          "max": 21.0,
+          "min": 21.0,
+          "samples": [
+            21.0
+          ]
+        },
+        "snapshot_writes": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "state_saves": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "state_serializations": {
+          "median": 14.0,
+          "max": 14.0,
+          "min": 14.0,
+          "samples": [
+            14.0
+          ]
+        },
+        "json_dumps": {
+          "median": 14.0,
+          "max": 14.0,
+          "min": 14.0,
+          "samples": [
+            14.0
+          ]
+        },
+        "json_dump": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "loop_lag_max_s": {
+          "median": 0.01518499991390854,
+          "max": 0.01518499991390854,
+          "min": 0.01518499991390854,
+          "samples": [
+            0.01518499991390854
+          ]
+        },
+        "loop_lag_p95_s": {
+          "median": 0.01518499991390854,
+          "max": 0.01518499991390854,
+          "min": 0.01518499991390854,
+          "samples": [
+            0.01518499991390854
+          ]
+        },
+        "loop_samples": {
+          "median": 2.0,
+          "max": 2.0,
+          "min": 2.0,
+          "samples": [
+            2.0
+          ]
+        },
+        "jobs_processed": {
+          "median": 490.0,
+          "max": 490.0,
+          "min": 490.0,
+          "samples": [
+            490.0
+          ]
+        },
+        "expected_jobs": {
+          "median": 490.0,
+          "max": 490.0,
+          "min": 490.0,
+          "samples": [
+            490.0
+          ]
+        },
+        "duplicates": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "missed_jobs": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "simulated_latency_total_s": {
+          "median": 147029.44974899292,
+          "max": 147029.44974899292,
+          "min": 147029.44974899292,
+          "samples": [
+            147029.44974899292
+          ]
+        },
+        "simulated_latency_max_s": {
+          "median": 600.1202580928802,
+          "max": 600.1202580928802,
+          "min": 600.1202580928802,
+          "samples": [
+            600.1202580928802
+          ]
+        }
+      },
+      "counter_details": {},
+      "driver_wall_s": 0.058982300106436014
+    },
+    "retry_restart": {
+      "description": "retry_restart",
+      "iterations": 1,
+      "metrics": {
+        "cpu_s": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "wall_s": {
+          "median": 0.006218499969691038,
+          "max": 0.006218499969691038,
+          "min": 0.006218499969691038,
+          "samples": [
+            0.006218499969691038
+          ]
+        },
+        "tracemalloc_peak_bytes": {
+          "median": 712045.0,
+          "max": 712045.0,
+          "min": 712045.0,
+          "samples": [
+            712045.0
+          ]
+        },
+        "rss_delta_bytes": {
+          "median": 458752.0,
+          "max": 458752.0,
+          "min": 458752.0,
+          "samples": [
+            458752.0
+          ]
+        },
+        "disk_bytes_written": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "write_calls": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "snapshot_reads": {
+          "median": 4.0,
+          "max": 4.0,
+          "min": 4.0,
+          "samples": [
+            4.0
+          ]
+        },
+        "snapshot_writes": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "state_saves": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "state_serializations": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "json_dumps": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "json_dump": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "loop_lag_max_s": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "loop_lag_p95_s": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "loop_samples": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "jobs_processed": {
+          "median": 120.0,
+          "max": 120.0,
+          "min": 120.0,
+          "samples": [
+            120.0
+          ]
+        },
+        "expected_jobs": {
+          "median": 120.0,
+          "max": 120.0,
+          "min": 120.0,
+          "samples": [
+            120.0
+          ]
+        },
+        "duplicates": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "missed_jobs": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "simulated_latency_total_s": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "simulated_latency_max_s": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        }
+      },
+      "counter_details": {
+        "restart_poll_jobs": [
+          "80"
+        ]
+      },
+      "driver_wall_s": 0.009677499998360872
+    },
+    "snapshot_merge_write": {
+      "description": "snapshot_merge_write",
+      "iterations": 1,
+      "metrics": {
+        "cpu_s": {
+          "median": 0.0625,
+          "max": 0.0625,
+          "min": 0.0625,
+          "samples": [
+            0.0625
+          ]
+        },
+        "wall_s": {
+          "median": 0.07020229997579008,
+          "max": 0.07020229997579008,
+          "min": 0.07020229997579008,
+          "samples": [
+            0.07020229997579008
+          ]
+        },
+        "tracemalloc_peak_bytes": {
+          "median": 2061595.0,
+          "max": 2061595.0,
+          "min": 2061595.0,
+          "samples": [
+            2061595.0
+          ]
+        },
+        "rss_delta_bytes": {
+          "median": 561152.0,
+          "max": 561152.0,
+          "min": 561152.0,
+          "samples": [
+            561152.0
+          ]
+        },
+        "disk_bytes_written": {
+          "median": 1470870.0,
+          "max": 1470870.0,
+          "min": 1470870.0,
+          "samples": [
+            1470870.0
+          ]
+        },
+        "write_calls": {
+          "median": 13285.0,
+          "max": 13285.0,
+          "min": 13285.0,
+          "samples": [
+            13285.0
+          ]
+        },
+        "snapshot_reads": {
+          "median": 3.0,
+          "max": 3.0,
+          "min": 3.0,
+          "samples": [
+            3.0
+          ]
+        },
+        "snapshot_writes": {
+          "median": 2.0,
+          "max": 2.0,
+          "min": 2.0,
+          "samples": [
+            2.0
+          ]
+        },
+        "state_saves": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "state_serializations": {
+          "median": 1.0,
+          "max": 1.0,
+          "min": 1.0,
+          "samples": [
+            1.0
+          ]
+        },
+        "json_dumps": {
+          "median": 1.0,
+          "max": 1.0,
+          "min": 1.0,
+          "samples": [
+            1.0
+          ]
+        },
+        "json_dump": {
+          "median": 2.0,
+          "max": 2.0,
+          "min": 2.0,
+          "samples": [
+            2.0
+          ]
+        },
+        "loop_lag_max_s": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "loop_lag_p95_s": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "loop_samples": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "jobs_processed": {
+          "median": 210.0,
+          "max": 210.0,
+          "min": 210.0,
+          "samples": [
+            210.0
+          ]
+        },
+        "expected_jobs": {
+          "median": 210.0,
+          "max": 210.0,
+          "min": 210.0,
+          "samples": [
+            210.0
+          ]
+        },
+        "duplicates": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "missed_jobs": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "simulated_latency_total_s": {
+          "median": 11.540585994720459,
+          "max": 11.540585994720459,
+          "min": 11.540585994720459,
+          "samples": [
+            11.540585994720459
+          ]
+        },
+        "simulated_latency_max_s": {
+          "median": 0.10491752624511719,
+          "max": 0.10491752624511719,
+          "min": 0.10491752624511719,
+          "samples": [
+            0.10491752624511719
+          ]
+        }
+      },
+      "counter_details": {
+        "merged_records": [
+          "210"
+        ]
+      },
+      "driver_wall_s": 0.07234499999321997
+    },
+    "scheduler_subprocess": {
+      "description": "scheduler_subprocess",
+      "iterations": 1,
+      "metrics": {
+        "cpu_s": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "wall_s": {
+          "median": 0.10346199991181493,
+          "max": 0.10346199991181493,
+          "min": 0.10346199991181493,
+          "samples": [
+            0.10346199991181493
+          ]
+        },
+        "tracemalloc_peak_bytes": {
+          "median": 169952.0,
+          "max": 169952.0,
+          "min": 169952.0,
+          "samples": [
+            169952.0
+          ]
+        },
+        "rss_delta_bytes": {
+          "median": 299008.0,
+          "max": 299008.0,
+          "min": 299008.0,
+          "samples": [
+            299008.0
+          ]
+        },
+        "disk_bytes_written": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "write_calls": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "snapshot_reads": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "snapshot_writes": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "state_saves": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "state_serializations": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "json_dumps": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "json_dump": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "loop_lag_max_s": {
+          "median": 0.010234299935400485,
+          "max": 0.010234299935400485,
+          "min": 0.010234299935400485,
+          "samples": [
+            0.010234299935400485
+          ]
+        },
+        "loop_lag_p95_s": {
+          "median": 0.010234299935400485,
+          "max": 0.010234299935400485,
+          "min": 0.010234299935400485,
+          "samples": [
+            0.010234299935400485
+          ]
+        },
+        "loop_samples": {
+          "median": 4.0,
+          "max": 4.0,
+          "min": 4.0,
+          "samples": [
+            4.0
+          ]
+        },
+        "jobs_processed": {
+          "median": 6.0,
+          "max": 6.0,
+          "min": 6.0,
+          "samples": [
+            6.0
+          ]
+        },
+        "expected_jobs": {
+          "median": 6.0,
+          "max": 6.0,
+          "min": 6.0,
+          "samples": [
+            6.0
+          ]
+        },
+        "duplicates": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "missed_jobs": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "simulated_latency_total_s": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        },
+        "simulated_latency_max_s": {
+          "median": 0.0,
+          "max": 0.0,
+          "min": 0.0,
+          "samples": [
+            0.0
+          ]
+        }
+      },
+      "counter_details": {
+        "echoed_lines": [
+          "22"
+        ],
+        "child_lines": [
+          "400"
+        ]
+      },
+      "driver_wall_s": 0.1178225000621751
+    }
+  },
+  "import_probe": {
+    "schema": "loki-import-probe/1",
+    "python": "3.13.7",
+    "modules": [
+      {
+        "module": "app.wiring.composition",
+        "repetitions": 1,
+        "metrics": {
+          "import_wall_s": {
+            "median": 1.8498428999446332,
+            "max": 1.8498428999446332,
+            "samples": [
+              1.8498428999446332
+            ]
+          },
+          "tracemalloc_peak_bytes": {
+            "median": 54636865,
+            "max": 54636865,
+            "samples": [
+              54636865
+            ]
+          },
+          "rss_before_bytes": {
+            "median": 18751488,
+            "max": 18751488,
+            "samples": [
+              18751488
+            ]
+          },
+          "rss_after_bytes": {
+            "median": 94269440,
+            "max": 94269440,
+            "samples": [
+              94269440
+            ]
+          },
+          "rss_delta_bytes": {
+            "median": 75517952,
+            "max": 75517952,
+            "samples": [
+              75517952
+            ]
+          }
+        }
+      },
+      {
+        "module": "app.infra.healthcheck",
+        "repetitions": 1,
+        "metrics": {
+          "import_wall_s": {
+            "median": 0.4838458999292925,
+            "max": 0.4838458999292925,
+            "samples": [
+              0.4838458999292925
+            ]
+          },
+          "tracemalloc_peak_bytes": {
+            "median": 16376452,
+            "max": 16376452,
+            "samples": [
+              16376452
+            ]
+          },
+          "rss_before_bytes": {
+            "median": 19001344,
+            "max": 19001344,
+            "samples": [
+              19001344
+            ]
+          },
+          "rss_after_bytes": {
+            "median": 43655168,
+            "max": 43655168,
+            "samples": [
+              43655168
+            ]
+          },
+          "rss_delta_bytes": {
+            "median": 24653824,
+            "max": 24653824,
+            "samples": [
+              24653824
+            ]
+          }
+        }
+      }
+    ]
+  }
+}

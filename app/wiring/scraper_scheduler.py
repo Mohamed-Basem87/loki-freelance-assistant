@@ -28,6 +28,8 @@ of tripping the TaskGroup's whole-process shutdown.
 
 import asyncio
 import sys
+import time
+from collections import deque
 from contextlib import suppress
 from pathlib import Path
 
@@ -101,6 +103,15 @@ SIGNAL_MARKERS = (
 # Defensive bound: a pathological run cannot flood the log with signals.
 MAX_SIGNAL_LINES = 60
 
+# Bounds for streaming child output. The old communicate() buffered the
+# entire merged stdout/stderr of a scrape in memory until the child exited;
+# a verbose high-volume run could therefore pin tens of MB in the app
+# process. Read in fixed-size chunks and keep only the bounded signal/context
+# lines and at most one bounded partial line.
+_STREAM_READ_BYTES = 64 * 1024
+_MAX_RAW_LINE_BYTES = 64 * 1024
+_MAX_STORED_LINE_CHARS = 2000
+
 
 async def _beat_during_run(awaitable, worker_id, state):
     """Await ``awaitable`` while keeping ``worker_id``'s liveness fresh.
@@ -137,47 +148,121 @@ async def _beat_during_run(awaitable, worker_id, state):
             raise asyncio.CancelledError
 
 
-async def _run_scraper_once(script_path, workdir, timeout=SCRAPER_TIMEOUT_SECONDS):
+async def _run_scraper_once(
+    script_path, workdir, timeout=SCRAPER_TIMEOUT_SECONDS, platforms=None
+):
     """Run one scrape as a child process; return its return code.
 
-    Captures stdout/stderr (merged) and prints the tail through the app's
-    own log path so `docker logs` is the single observability surface.
+    Streams stdout/stderr (merged) in bounded chunks, draining continuously
+    so the child cannot block on a full pipe and so high-volume output never
+    accumulates in memory. Only bounded signal/context lines are retained
+    and printed through the app's own log path, keeping `docker logs` the
+    single observability surface.
     """
+    command = [sys.executable, str(script_path)]
+    if platforms:
+        command.extend(["--platforms", ",".join(str(name) for name in platforms)])
     process = await asyncio.create_subprocess_exec(
-        sys.executable,
-        str(script_path),
+        *command,
         cwd=str(workdir),
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.STDOUT,
     )
-    try:
-        output_bytes, _ = await asyncio.wait_for(
-            process.communicate(), timeout=timeout
+    signal_lines = deque(maxlen=MAX_SIGNAL_LINES)
+    context_lines = deque(maxlen=TAIL_LINES)
+    line_count = 0
+
+    def _handle_line(raw_line):
+        nonlocal line_count
+        # Check markers on the full decoded line before bounding its length,
+        # so a signal marker beyond the storage cap is still recognized.
+        line = raw_line.decode("utf-8", errors="replace").rstrip("\r")
+        if not line.strip():
+            return
+        line_count += 1
+        stored = (
+            line if len(line) <= _MAX_STORED_LINE_CHARS
+            else line[:_MAX_STORED_LINE_CHARS] + "...[truncated]"
         )
-    except asyncio.TimeoutError:
-        process.kill()
-        await process.wait()
+        if any(marker in line for marker in SIGNAL_MARKERS):
+            signal_lines.append(stored)
+        else:
+            context_lines.append(stored)
+
+    async def _drain(stream):
+        buffer = bytearray()
+        dropping = False
+        while True:
+            chunk = await stream.read(_STREAM_READ_BYTES)
+            if not chunk:
+                break
+            if dropping:
+                # Discard until the next newline so one pathological line
+                # produces one bounded marker, not one per read chunk.
+                index = chunk.find(b"\n")
+                if index < 0:
+                    continue
+                chunk = chunk[index + 1 :]
+                buffer.clear()
+                dropping = False
+            buffer.extend(chunk)
+            while True:
+                index = buffer.find(b"\n")
+                if index < 0:
+                    break
+                _handle_line(bytes(buffer[:index]))
+                del buffer[: index + 1]
+            # Bound an unterminated pathological line so a child printing
+            # megabytes without a newline cannot exhaust app memory.
+            if len(buffer) > _MAX_RAW_LINE_BYTES:
+                _handle_line(bytes(buffer[:_MAX_RAW_LINE_BYTES]))
+                buffer.clear()
+                dropping = True
+        if buffer and not dropping:
+            _handle_line(bytes(buffer))
+
+    started = time.monotonic()
+    drain_task = asyncio.create_task(_drain(process.stdout))
+    # asyncio.wait (unlike wait_for/gather) does not cancel its tasks on
+    # timeout, so cleanup can explicitly stop the drain while letting the
+    # process.wait task finish naturally after kill -- no orphan tasks.
+    wait_task = asyncio.create_task(process.wait())
+
+    async def _cleanup():
+        # The child may have exited between the timeout and the kill; on
+        # Windows TerminateProcess can then raise OSError. Still cancel and
+        # await the tasks so no drain/wait task is left orphaned.
+        with suppress(ProcessLookupError, OSError):
+            process.kill()
+        drain_task.cancel()
+        with suppress(asyncio.CancelledError):
+            await asyncio.gather(drain_task, wait_task, return_exceptions=True)
+
+    try:
+        _done, pending = await asyncio.wait(
+            {drain_task, wait_task}, timeout=timeout
+        )
+        timed_out = bool(pending)
+    except BaseException:
+        # Cancellation (shutdown during a scrape) must not leave a live child
+        # or pending tasks behind.
+        await _cleanup()
+        raise
+
+    if timed_out:
+        await _cleanup()
         raise TimeoutError(
             f"scraper did not finish within {timeout}s and was killed"
         )
 
-    text = (output_bytes or b"").decode(errors="replace")
-    lines = [line for line in text.rstrip().splitlines() if line.strip()]
-    signal_lines = []
-    context_lines = []
-    for line in lines:
-        if any(marker in line for marker in SIGNAL_MARKERS):
-            signal_lines.append(line)
-        else:
-            context_lines.append(line)
-
+    duration = round(time.monotonic() - started, 2)
     print(
         f"[SCRAPER] finished run exit={process.returncode} "
-        f"lines={len(lines)} signals={len(signal_lines)}"
+        f"lines={line_count} signals={len(signal_lines)} duration_s={duration}"
     )
-    for line in signal_lines[-MAX_SIGNAL_LINES:]:
+    for line in signal_lines:
         print(f"[SCRAPER] {line}")
-    for line in context_lines[-TAIL_LINES:]:
+    for line in context_lines:
         print(f"[SCRAPER] {line}")
     return process.returncode
 
@@ -187,6 +272,7 @@ def scraper_scheduler_factory(
     workdir=None,
     interval=None,
     worker_id=WORKER_ID,
+    enabled_platforms=None,
 ):
     """Build the `scraper_scheduler` worker factory.
 
@@ -214,8 +300,14 @@ def scraper_scheduler_factory(
         while True:
             failed = False
             try:
+                # Only pass the optional CLI override when an explicit
+                # subset was configured; the default (all platforms) keeps
+                # the original _run_scraper_once call signature intact.
+                run_kwargs = (
+                    {"platforms": enabled_platforms} if enabled_platforms else {}
+                )
                 returncode = await _beat_during_run(
-                    _run_scraper_once(script_path, workdir),
+                    _run_scraper_once(script_path, workdir, **run_kwargs),
                     worker_id,
                     loop_state,
                 )

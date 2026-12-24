@@ -17,12 +17,13 @@ origin rather than by a hardcoded interval:
   A clean run clears it, and a restart preserves the active cooldown.
 """
 import asyncio
+import sys
 import time
 from pathlib import Path
 
 try:
     from .common import clear_rate_limit, pop_rate_limit, scraper_data_file
-    from .direct_common import atomic_write_json, load_json
+    from .direct_common import load_json, write_json_if_changed
     from .freelancer_scraper import run as run_freelancer
     from .kafiil_scraper import run as run_kafiil
     from .linkedin_scraper import run as run_linkedin
@@ -32,7 +33,7 @@ try:
     from .wuzzuf_scraper import run as run_wuzzuf
 except ImportError:  # direct execution from scraper/scraper.py
     from common import clear_rate_limit, pop_rate_limit, scraper_data_file
-    from direct_common import atomic_write_json, load_json
+    from direct_common import load_json, write_json_if_changed
     from freelancer_scraper import run as run_freelancer
     from kafiil_scraper import run as run_kafiil
     from linkedin_scraper import run as run_linkedin
@@ -75,9 +76,12 @@ def _load_launcher_state(path):
     return data if isinstance(data, dict) else {}
 
 
-def _due_platforms(state, current):
+def _due_platforms(state, current, platforms=None):
+    allowed = None if platforms is None else set(platforms)
     due = []
     for name, runner, interval in PLATFORMS:
+        if allowed is not None and name not in allowed:
+            continue
         cooldown_until = float(state.get(f"{name}_cooldown_until") or 0.0)
         if cooldown_until > current:
             reason = state.get(f"{name}_cooldown_reason") or "rate limited"
@@ -143,17 +147,19 @@ def _result_rate_limit(result, current):
     }
 
 
-async def main(now=None, state_file=None):
+async def main(now=None, state_file=None, platforms=None):
     """Run one cycle and return each selected platform's result.
 
     ``now`` accepts a timestamp or a callable (tests use deterministic
     clocks). ``state_file`` overrides the launcher timestamp file.
+    ``platforms`` optionally restricts the launcher to the enabled file-source
+    platform IDs; None (the default) preserves all configured PLATFORMS.
     """
     current = _current_timestamp(now)
     state_path = Path(state_file or LAUNCHER_STATE_FILE)
     state = _load_launcher_state(state_path)
 
-    selected = _due_platforms(state, current)
+    selected = _due_platforms(state, current, platforms=platforms)
     # Drop any stale in-process signal so this run's result is the only one
     # that can move the cooldown.
     for name, _runner in selected:
@@ -182,7 +188,7 @@ async def main(now=None, state_file=None):
             _clear_cooldown(state, name)
 
     if selected:
-        atomic_write_json(state_path, state)
+        write_json_if_changed(state_path, state)
 
     failures = [result for result in results if isinstance(result, Exception)]
     if failures:
@@ -192,5 +198,30 @@ async def main(now=None, state_file=None):
     return list(results)
 
 
+def _platforms_from_argv(argv=None):
+    """Parse an optional --platforms id1,id2 CLI override.
+
+    Returns None when the flag is absent (or contains no known platform IDs)
+    so the default enabled set is unchanged. Unknown IDs are ignored rather
+    than failing a scrape cycle.
+    """
+    args = sys.argv[1:] if argv is None else list(argv)
+    known = {name for name, _runner, _interval in PLATFORMS}
+    for index, arg in enumerate(args):
+        raw = None
+        if arg == "--platforms" and index + 1 < len(args):
+            raw = args[index + 1]
+        elif arg.startswith("--platforms="):
+            raw = arg.partition("=")[2]
+        if raw is not None:
+            names = {
+                name.strip().lower()
+                for name in raw.split(",")
+                if name.strip().lower() in known
+            }
+            return names or None
+    return None
+
+
 if __name__ == "__main__":
-    asyncio.run(main())
+    asyncio.run(main(platforms=_platforms_from_argv()))

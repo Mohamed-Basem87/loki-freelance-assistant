@@ -34,6 +34,7 @@ LABEL org.opencontainers.image.description="Freelance job monitor: six marketpla
 LABEL org.opencontainers.image.source="https://github.com/Mohamed-Basem87/loki-freelance-assistant"
 
 ENV PYTHONUNBUFFERED=1 \
+    PYTHONIOENCODING=utf-8 \
     PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1
 

@@ -234,6 +234,11 @@ def default_registry(runtime=None):
             SCRAPER_WORKDIR,
         )
         _scraper_interval = min(cfg.poll_interval for cfg in scraper_file_sources)
+        # Pass the enabled file-source IDs explicitly so disabling one file
+        # source also disables its scraper, instead of relying on the
+        # launcher's hardcoded platform tuple. When all seven are enabled
+        # (the default), this is identical to the previous behavior.
+        _enabled_platforms = sorted({cfg.id for cfg in scraper_file_sources})
         registry.register(
             WORKER_ID,
             scraper_scheduler_factory(
@@ -241,6 +246,7 @@ def default_registry(runtime=None):
                 workdir=SCRAPER_WORKDIR,
                 interval=_scraper_interval,
                 worker_id=WORKER_ID,
+                enabled_platforms=_enabled_platforms,
             ),
         )
     if "classification_retry" in enabled:

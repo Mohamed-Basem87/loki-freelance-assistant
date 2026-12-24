@@ -49,7 +49,7 @@ try:
         strip_html_tags,
         to_output_schema,
     )
-    from .direct_common import atomic_write_json, load_json
+    from .direct_common import atomic_write_json, load_json, write_json_if_changed
 except ImportError:  # direct execution
     from common import (
         MAX_JOB_AGE_DAYS,
@@ -71,7 +71,7 @@ except ImportError:  # direct execution
         strip_html_tags,
         to_output_schema,
     )
-    from direct_common import atomic_write_json, load_json
+    from direct_common import atomic_write_json, load_json, write_json_if_changed
 
 
 PLATFORM = "Upwork"
@@ -1593,7 +1593,7 @@ async def run(*, now=None, **kwargs):
     output = to_output_schema(output_jobs)
     existing = _load_snapshot(str(OUTPUT_FILE))
     merged = _merge_snapshot(existing, output, platform=PLATFORM)
-    atomic_write_json(str(OUTPUT_FILE), merged)
+    write_json_if_changed(str(OUTPUT_FILE), merged)
 
     # Seen-state is diagnostic only.
     try:

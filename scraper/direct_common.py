@@ -475,13 +475,20 @@ def extract_jsonld_jobposting_tolerant(response):
     return None
 
 
-def atomic_write_json(path, payload):
-    """Write JSON via a temporary file in the same directory + os.replace."""
+def _serialize_json(payload):
+    """Serialize JSON in the exact format used by persisted snapshot files."""
+    return json.dumps(payload, ensure_ascii=False, indent=2)
+
+
+def _atomic_write_serialized_json(path, serialized):
+    """Atomically replace ``path`` with pre-serialized UTF-8 JSON."""
+    data = (
+        serialized.encode("utf-8") if isinstance(serialized, str) else serialized
+    )
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     handle = tempfile.NamedTemporaryFile(
-        mode="w",
-        encoding="utf-8",
+        mode="wb",
         dir=str(path.parent),
         prefix=f".{path.name}.",
         suffix=".tmp",
@@ -490,7 +497,7 @@ def atomic_write_json(path, payload):
     temp_path = Path(handle.name)
     try:
         with handle:
-            json.dump(payload, handle, ensure_ascii=False, indent=2)
+            handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(temp_path, path)
@@ -500,6 +507,37 @@ def atomic_write_json(path, payload):
                 temp_path.unlink()
             except OSError:
                 pass
+
+
+def atomic_write_json(path, payload):
+    """Write JSON via a temporary file in the same directory + os.replace."""
+    _atomic_write_serialized_json(path, _serialize_json(payload))
+
+
+def write_json_if_changed(path, payload):
+    """Atomically write ``payload`` only when its serialized form differs.
+
+    Returns True if a write occurred, False if the existing file already held
+    the exact serialized payload. Missing, unreadable, or malformed files are
+    replaced with the fresh payload. Comparison streams existing bytes in
+    chunks so unchanged multi-megabyte snapshots do not pin a second full
+    copy of the file in memory.
+    """
+    data = _serialize_json(payload).encode("utf-8")
+    path = Path(path)
+    chunk_size = 1024 * 1024
+    try:
+        if path.stat().st_size == len(data):
+            with path.open("rb") as handle:
+                for offset in range(0, len(data), chunk_size):
+                    if handle.read(chunk_size) != data[offset : offset + chunk_size]:
+                        break
+                else:
+                    return False
+    except OSError:
+        pass
+    _atomic_write_serialized_json(path, data)
+    return True
 
 
 def load_json(path, default):
@@ -1368,7 +1406,7 @@ class DirectScraper:
                 state["blocked_until"] = 0.0
                 state["blocked_reason"] = ""
 
-            atomic_write_json(self.state_file, state)
+            write_json_if_changed(self.state_file, state)
 
             duration = time.monotonic() - started
             self._log(

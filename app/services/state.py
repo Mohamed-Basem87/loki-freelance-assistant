@@ -1,4 +1,5 @@
 import asyncio
+import heapq
 import json
 import os
 import time
@@ -88,11 +89,34 @@ class StateCorruptionError(RuntimeError):
     """Raised when state.json exists but cannot be parsed and no usable backup exists."""
 
 
+def _cross_source_claimed_at(record):
+    """Return a cross-source claim's numeric timestamp, or None if malformed."""
+    if not isinstance(record, dict):
+        return None
+    try:
+        return float(record.get("claimed_at", 0))
+    except (TypeError, ValueError):
+        return None
+
+
 class StateManager:
     def __init__(self):
         self.data = {}
+        # Lazy min-heap expiration index over _cross_source_seen entries:
+        # (claimed_at, project_id). Built once per records dict identity/size
+        # change so claim_cross_source_project() stays O(log N) instead of
+        # scanning every claim on every call.
+        self._cross_source_expiry_heap = None
+        self._cross_source_index_records = None
+        self._cross_source_index_len = 0
+
+    def _reset_cross_source_index(self):
+        self._cross_source_expiry_heap = None
+        self._cross_source_index_records = None
+        self._cross_source_index_len = 0
 
     def load(self):
+        self._reset_cross_source_index()
         STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
 
         if not STATE_FILE.exists():
@@ -101,7 +125,7 @@ class StateManager:
             return
 
         try:
-            self.data = json.loads(STATE_FILE.read_text())
+            self.data = json.loads(STATE_FILE.read_text(encoding="utf-8"))
             return
         except Exception as e:
             parse_error = e
@@ -110,7 +134,7 @@ class StateManager:
 
         if backup_path.exists():
             try:
-                self.data = json.loads(backup_path.read_text())
+                self.data = json.loads(backup_path.read_text(encoding="utf-8"))
             except Exception:
                 pass
             else:
@@ -132,26 +156,22 @@ class StateManager:
     def save(self):
         STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
 
-        temp_path = STATE_FILE.with_suffix(".tmp.json")
-
-        temp_path.write_text(
-            json.dumps(
-                self.data,
-                indent=4,
-            )
+        # Serialize once for both the live file and its backup. Compact UTF-8
+        # JSON cuts disk IO substantially on large states while staying valid
+        # JSON for every reader (healthcheck, tests, operators).
+        payload = json.dumps(
+            self.data,
+            separators=(",", ":"),
+            ensure_ascii=False,
         )
 
+        temp_path = STATE_FILE.with_suffix(".tmp.json")
+        temp_path.write_text(payload, encoding="utf-8")
         os.replace(temp_path, STATE_FILE)
 
         backup_path = STATE_FILE.with_suffix(".bak.json")
         backup_temp_path = STATE_FILE.with_suffix(".bak.tmp.json")
-
-        backup_temp_path.write_text(
-            json.dumps(
-                self.data,
-                indent=4,
-            )
-        )
+        backup_temp_path.write_text(payload, encoding="utf-8")
         os.replace(backup_temp_path, backup_path)
 
     async def run(self, func, *args, **kwargs):
@@ -287,7 +307,42 @@ class StateManager:
     # This closes the check-then-add race between concurrent source workers.
     # ------------------------------------------------------------
 
-    def _prune_cross_source_seen(self, now: float):
+    def _ensure_cross_source_index(self, records):
+        """Build (or rebuild) the lazy expiration heap for ``records``.
+
+        Rebuilds are O(N) and only happen when the records dict is replaced,
+        its size changes externally, or stale heap entries accumulate -- never
+        on each claim. Malformed records are dropped on build, matching the
+        old full-scan prune.
+        """
+        heap = self._cross_source_expiry_heap
+        if (
+            heap is not None
+            and self._cross_source_index_records is records
+            and self._cross_source_index_len == len(records)
+            and len(heap) <= 2 * len(records) + 64
+        ):
+            return heap, 0
+
+        heap = []
+        malformed = []
+        for project_id, record in records.items():
+            claimed_at = _cross_source_claimed_at(record)
+            if claimed_at is None:
+                malformed.append(project_id)
+            else:
+                heap.append((claimed_at, project_id))
+        heapq.heapify(heap)
+        for project_id in malformed:
+            records.pop(project_id, None)
+
+        self._cross_source_expiry_heap = heap
+        self._cross_source_index_records = records
+        self._cross_source_index_len = len(records)
+        return heap, len(malformed)
+
+    def _prune_cross_source_seen_with_count(self, now: float):
+        """Prune expired claims via the heap; return (records, pruned_count)."""
         records = self.data.setdefault(_CROSS_SOURCE_SEEN_KEY, {})
 
         # Migrate the old list format if a previous version created it.
@@ -305,27 +360,28 @@ class StateManager:
             records = {}
             self.data[_CROSS_SOURCE_SEEN_KEY] = records
 
+        heap, pruned = self._ensure_cross_source_index(records)
         cutoff = now - _CROSS_SOURCE_TTL_SECONDS
 
-        expired = []
-        for project_id, record in records.items():
-            if not isinstance(record, dict):
-                expired.append(project_id)
+        while heap and heap[0][0] < cutoff:
+            claimed_at, project_id = heapq.heappop(heap)
+            record = records.get(project_id)
+            if record is None:
                 continue
+            current = _cross_source_claimed_at(record)
+            if current is None or current == claimed_at:
+                records.pop(project_id, None)
+                pruned += 1
+            else:
+                # Claimed_at was mutated in place; re-index its real timestamp
+                # (the loop will handle it again if that timestamp is expired).
+                heapq.heappush(heap, (current, project_id))
 
-            claimed_at = record.get("claimed_at", 0)
-            try:
-                claimed_at = float(claimed_at)
-            except (TypeError, ValueError):
-                expired.append(project_id)
-                continue
+        self._cross_source_index_len = len(records)
+        return records, pruned
 
-            if claimed_at < cutoff:
-                expired.append(project_id)
-
-        for project_id in expired:
-            records.pop(project_id, None)
-
+    def _prune_cross_source_seen(self, now: float):
+        records, _ = self._prune_cross_source_seen_with_count(now)
         return records
 
     def claim_cross_source_project(self, project_id: str, job_uuid: str) -> bool:
@@ -344,21 +400,38 @@ class StateManager:
         finished.
         """
         now = time.time()
-        records = self._prune_cross_source_seen(now)
+        records, pruned = self._prune_cross_source_seen_with_count(now)
+        heap = self._cross_source_expiry_heap
+        cutoff = now - _CROSS_SOURCE_TTL_SECONDS
 
         project_id = str(project_id)
         existing = records.get(project_id)
 
         if existing is not None:
+            # Expiry is checked on the specific project even between heap
+            # cleanup passes, so an expired claim is immediately reclaimable
+            # by a different job_uuid with exact 30-day TTL semantics.
+            claimed_at = _cross_source_claimed_at(existing)
+            if claimed_at is None or claimed_at < cutoff:
+                records.pop(project_id, None)
+                self._cross_source_index_len = len(records)
+                pruned += 1
+                existing = None
+
+        if existing is not None:
             # Retrying the same durable job after a crash must not make
             # it lose a claim it already owns. A different job_uuid is
             # still rejected as the cross-source duplicate.
+            if pruned:
+                self.save()
             return existing.get("job_uuid") == job_uuid
 
         records[project_id] = {
             "job_uuid": job_uuid,
             "claimed_at": now,
         }
+        heapq.heappush(heap, (now, project_id))
+        self._cross_source_index_len = len(records)
         self.save()
         return True
 
