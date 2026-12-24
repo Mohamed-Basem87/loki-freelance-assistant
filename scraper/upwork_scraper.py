@@ -85,13 +85,17 @@ STATE_FILE = scraper_data_file("upwork_seen_jobs_state.json")
 UPWORK_BASE = "https://www.upwork.com"
 UPWORK_SEARCH_ENDPOINT = f"{UPWORK_BASE}/nx/search/jobs/"
 
-# Cloudflare fronts Upwork's guest pages. curl_cffi's generic
-# impersonate="chrome" profile started getting a 403 "Challenge - Upwork"
-# interstitial, while a concrete browser build (chrome136) returned 200.
-# The active profile is mutable: when the current one is challenged we
-# try the remaining profiles in order. Treat this as a best-effort
-# workaround, not a stable Upwork integration.
+# Cloudflare fronts Upwork's guest pages and its accepted curl_cffi
+# fingerprints change over time. As of 2026-12-24 the pinned builds below
+# (chrome136, chrome133a, safari184) all get a 403 "Challenge - Upwork"
+# interstitial, while generic "chrome" and "chrome120" return 200.
+# Keep the working profiles first and the older pinned builds as fallbacks
+# in case Cloudflare flips again. The active profile is mutable: when the
+# current one is challenged we try the remaining profiles in order.
+# Treat this as a best-effort workaround, not a stable Upwork integration.
 UPWORK_IMPERSONATIONS = (
+    "chrome",
+    "chrome120",
     "chrome136",
     "chrome133a",
     "safari184",
