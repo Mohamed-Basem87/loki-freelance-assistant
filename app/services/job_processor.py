@@ -12,7 +12,7 @@ from app.llm.manager import arbitrate_category
 from app.wiring.dependencies import logger, state, dedup, stream_publisher, resolver, guard_allow, url_shortener
 from app.infra.heartbeat import STATE_RUNNING, sleep_with_beats
 from app.infra.runtime_config import RUNTIME
-from app.infra.timeouts import call_with_timeout
+from app.infra.timeouts import REDIS_PUBLISH_TIMEOUT_SECONDS, call_with_timeout
 from app.services.job_detail_enrichment import enrich_job_detail
 
 
@@ -217,12 +217,15 @@ async def _publish_and_mark_complete(job_uuid: str, row: dict):
     reclassification) are guaranteed to be visible, so the event always
     carries final state and identical initial/replay bytes.
 
-    Publish happens BEFORE the "Complete" write. If publish raises,
+    Publish happens BEFORE the "Complete" write and is bounded by
+    call_with_timeout so a black-holed Redis socket fails in seconds
+    rather than hanging this worker's ingestion loop forever. The timeout
+    is deliberately NOT swallowed: if publish raises (or times out),
     "Notification Status" stays at "Pending" (untouched), so the next
     get_incomplete_notification_jobs() sweep pass republishes it -- this
-    is what makes a crash between the Postgres commit and the XADD
-    self-heal instead of silently dropping the job from the downstream
-    pipeline.
+    is what makes both a crash and a Redis outage between the Postgres
+    commit and the XADD self-heal instead of silently dropping the job
+    from the downstream pipeline.
     """
     final_job = await logger.get_job(job_uuid)
     if final_job is None:
@@ -234,7 +237,11 @@ async def _publish_and_mark_complete(job_uuid: str, row: dict):
         final_job = dict(row)
         final_job.setdefault("Job UUID", job_uuid)
 
-    await stream_publisher.publish(build_notification_event(final_job))
+    await call_with_timeout(
+        stream_publisher.publish(build_notification_event(final_job)),
+        label="Redis stream publish",
+        timeout=REDIS_PUBLISH_TIMEOUT_SECONDS,
+    )
     await logger.update_job(job_uuid, notification_status="Complete", save=True)
 
 

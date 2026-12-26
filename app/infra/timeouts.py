@@ -24,6 +24,25 @@ import asyncio
 
 from app.infra.runtime_config import RUNTIME
 
+# Socket-level ceiling for Redis connections owned by this process. When a
+# remote Redis peer vanishes (e.g. an offline Tailscale node), previously
+# established TCP sockets stay "ESTABLISHED" while black-holing every write;
+# without socket_connect_timeout/socket_timeout redis-py awaits XADD forever,
+# blocking the worker that is trying to ingest the next job. Five seconds
+# mirrors app.infra.healthcheck._CONNECT_TIMEOUT_SECONDS.
+REDIS_SOCKET_TIMEOUT_SECONDS = 5
+
+# Bounded publish wrapper around the socket-level ceiling above: the socket
+# timeout should fire first, and this outer bound still closes the gap if
+# redis-py's own timeout never fires (e.g. a stuck await in the event loop).
+REDIS_PUBLISH_TIMEOUT_SECONDS = REDIS_SOCKET_TIMEOUT_SECONDS * 2
+
+# Last-resort ceilings for process shutdown. A hung cleanup await must never
+# pin PID 1 in its finally block forever, or Docker cannot restart the
+# container when the application has already failed.
+SHUTDOWN_STEP_TIMEOUT_SECONDS = 5.0
+SHUTDOWN_TIMEOUT_SECONDS = 15.0
+
 
 async def call_with_timeout(awaitable, *, label, timeout=None):
     """Await ``awaitable``, raising ``TimeoutError`` if it does not

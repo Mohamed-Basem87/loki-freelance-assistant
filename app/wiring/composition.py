@@ -23,6 +23,10 @@ from app.notification_guard.guard import NotificationGuard
 from app.notification_guard.integration import NotificationGuardIntegration
 from app.infra.url_shortener import UrlShortenerService
 from app.infra.runtime_config import JOB_SOURCES, RUNTIME, RECOVERY, BASE_DIR
+from app.infra.timeouts import (
+    REDIS_SOCKET_TIMEOUT_SECONDS,
+    SHUTDOWN_STEP_TIMEOUT_SECONDS,
+)
 from app.domain.categories.registry import enabled_categories
 import importlib as _importlib
 from app.adapters.sources.registry import register as register_source_factory
@@ -89,7 +93,10 @@ class Runtime:
         if shutdown is called multiple times."""
         if self.http_transport is not None:
             try:
-                await self.http_transport.close()
+                await asyncio.wait_for(
+                    self.http_transport.close(),
+                    timeout=SHUTDOWN_STEP_TIMEOUT_SECONDS,
+                )
             except Exception as exc:
                 # Cleanup must never block the shutdown sequence. Surface the
                 # failure so a resource leak is visible in the logs instead
@@ -101,14 +108,14 @@ class Runtime:
                 try:
                     result = close()
                     if asyncio.iscoroutine(result):
-                        await result
+                        await asyncio.wait_for(result, timeout=SHUTDOWN_STEP_TIMEOUT_SECONDS)
                 except Exception as exc:
                     print(f"[SHUTDOWN] error closing stream publisher (continuing): {exc}", file=sys.stderr)
         for hook in self.shutdown_hooks:
             try:
                 result = hook()
                 if asyncio.iscoroutine(result):
-                    await result
+                    await asyncio.wait_for(result, timeout=SHUTDOWN_STEP_TIMEOUT_SECONDS)
             except Exception as exc:
                 print(f"[SHUTDOWN] shutdown hook failed (continuing): {exc}", file=sys.stderr)
 
@@ -397,7 +404,11 @@ def compose():
     redis_url = os.getenv("REDIS_URL")
     if not redis_url:
         raise RuntimeError("Missing required environment variable: REDIS_URL")
-    redis_client = _redis.from_url(redis_url)
+    redis_client = _redis.from_url(
+        redis_url,
+        socket_connect_timeout=REDIS_SOCKET_TIMEOUT_SECONDS,
+        socket_timeout=REDIS_SOCKET_TIMEOUT_SECONDS,
+    )
     stream_publisher = RedisJobStreamPublisher(
         redis_client,
         stream=os.getenv("JOB_STREAM_NAME", "jobs:notify"),

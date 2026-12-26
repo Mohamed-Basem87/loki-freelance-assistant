@@ -4,6 +4,7 @@ from app.infra.runtime_config import JOB_SOURCES, RUNTIME
 from app.adapters.sources.registry import build as build_source
 from app.wiring.source_worker import SourceWorker
 from app.infra.heartbeat import liveness, STATE_ALIVE, STATE_SHUTDOWN, STATE_DEAD
+from app.infra.timeouts import SHUTDOWN_STEP_TIMEOUT_SECONDS
 
 _NEONIZE_ADAPTER = "app.adapters.sources.neonize:NeonizeChannelJobSource"
 
@@ -88,7 +89,7 @@ class WorkerRegistry:
             try:
                 result = hook()
                 if asyncio.iscoroutine(result):
-                    await result
+                    await asyncio.wait_for(result, timeout=SHUTDOWN_STEP_TIMEOUT_SECONDS)
             except Exception as exc:
                 print(f"[SHUTDOWN] cleanup hook {hook!r} failed: {exc!r}")
 
